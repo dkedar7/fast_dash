@@ -1,4 +1,15 @@
-# Release 0.7.28
+# Release 0.7.29
+
+## 0.7.29 (2026-11-30)
+
+### Fixed
+- **A DataFrame output's `type` is `"DataFrame"` in every MCP payload**
+  (#399). `invoke` and `get_invocation.outputs` said `"dataframe"`, while
+  `get_invocation.outputs_summary` and a summarized `describe_app`
+  `current_value` said `"DataFrame"`, so the token flipped with the tool and
+  the table's size. It is now `"DataFrame"` everywhere, like `"Figure"` and
+  `"Image"` and as the AI-agents guide shows. An agent that matched
+  `"dataframe"` should match `"DataFrame"`.
 
 ## 0.7.28 (2026-11-28)
 
