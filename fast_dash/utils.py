@@ -444,7 +444,9 @@ def _jsonify_for_mcp(value):
         import pandas as pd
         if isinstance(value, pd.DataFrame):
             return {
-                "type": "dataframe",
+                # Same token as the summary (_summarize_for_history) and as
+                # "Figure"/"Image": one spelling per kind everywhere (#399).
+                "type": "DataFrame",
                 "shape": list(value.shape),
                 "columns": list(map(str, value.columns)),
                 "records": value.head(100).to_dict(orient="records"),
@@ -559,7 +561,7 @@ def _output_for_mcp(value, cap=MCP_OUTPUT_CAP):
             if isinstance(value, pd.DataFrame):
                 head = value.head(100)
                 out = {
-                    "type": "dataframe",
+                    "type": "DataFrame",      # matches the summary's token (#399)
                     "shape": list(value.shape),
                     "columns": [str(c) for c in value.columns],
                     "records": json.loads(head.to_json(orient="records", date_format="iso", default_handler=str)),
