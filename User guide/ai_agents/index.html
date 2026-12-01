@@ -961,6 +961,17 @@ entry under that name (another server, or this app at an old URL), it is
 left alone unless you add <code>--force</code>. A file with comments (VS Code allows
 them) is never rewritten, since that would drop them; the command prints
 the entry to add by hand instead. In these cases it exits with status 1.</p>
+<p>If a proxy guards <code>/mcp</code>, as the security notes on this page recommend, pass
+its credentials with <code>--header "Name: value"</code> (repeatable), or with
+<code>--bearer-env VAR</code> to send <code>Authorization: Bearer</code> with the token from
+that environment variable, which keeps it out of the command line and CI
+logs:</p>
+<div class="highlight"><pre><span></span><code><span class="gp">$ </span>fastdash<span class="w"> </span>doctor<span class="w"> </span>--mcp<span class="w"> </span>https://app.example.com/mcp<span class="w"> </span>--bearer-env<span class="w"> </span>MCP_TOKEN
+</code></pre></div>
+<p>A 401 or 403 fails at once, even with <code>--wait</code>, and says whether
+credentials were sent. The report names the headers sent but never their
+values, and <code>--config</code> doesn't copy them into the client config: add them
+there yourself.</p>
 <p>By default the check is a single probe, so it fails at once if the app
 hasn't finished starting. Add <code>--wait</code> to make it a startup gate: it
 retries while the app is unreachable, <code>/mcp</code> still serves the web page, or
