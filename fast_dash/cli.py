@@ -120,7 +120,7 @@ def _parse_invoke_inputs(pairs):
 
 def doctor_mcp(url, as_json=False, timeout=30.0, invoke=False, invoke_inputs=None,
                config=None, write=False, config_path=None, force=False, wait=None,
-               app=None):
+               app=None, headers=None):
     """Smoke-test the MCP surface of the app running at ``url`` (#341).
 
     Exits 0 when an MCP client can initialize, list the Fast Dash tools and
@@ -133,7 +133,8 @@ def doctor_mcp(url, as_json=False, timeout=30.0, invoke=False, invoke_inputs=Non
     ``wait`` (seconds) polls until an app that is still starting comes up,
     so the check works as a startup gate (#392). ``app`` (an
     ``AppProcess``, from ``--app``) ends the wait early if the app exits and
-    adds its details to the report (#395).
+    adds its details to the report (#395). ``headers`` go with every request,
+    for an /mcp behind an authenticating proxy (#402).
     """
     import json
     import sys
@@ -146,7 +147,8 @@ def doctor_mcp(url, as_json=False, timeout=30.0, invoke=False, invoke_inputs=Non
     ok, report = check_mcp(url, timeout=timeout, invoke=invoke,
                            invoke_inputs=invoke_inputs, config=config,
                            write=write, config_path=config_path, force=force,
-                           wait=wait, give_up=app.died if app else None)
+                           wait=wait, give_up=app.died if app else None,
+                           headers=headers)
     if app is not None:
         report["app"] = app.info()
     if as_json:
@@ -157,6 +159,29 @@ def doctor_mcp(url, as_json=False, timeout=30.0, invoke=False, invoke_inputs=Non
 
 
 APP_WAIT = 60.0          # --app waits this long for the app to boot unless --wait says
+
+
+def _parse_headers(raw_headers, bearer_env=None):
+    """``{name: value}`` from ``--header "Name: value"`` and ``--bearer-env VAR``.
+
+    Raises ``ValueError`` naming the bad flag, never echoing a value.
+    """
+    headers = {}
+    for raw in raw_headers or []:
+        name, sep, value = raw.partition(":")
+        name, value = name.strip(), value.strip()
+        # Never echo the raw value: it is usually a credential.
+        if not sep:
+            raise ValueError('--header takes "Name: value" (no ":" found)')
+        if not name or any(c.isspace() for c in name):
+            raise ValueError('--header needs a header name, without spaces, before ":"')
+        headers[name] = value
+    if bearer_env:
+        token = os.environ.get(bearer_env, "")
+        if not token.strip():
+            raise ValueError(f"--bearer-env: ${bearer_env} is not set or empty")
+        headers["Authorization"] = f"Bearer {token.strip()}"
+    return headers
 
 
 def doctor_app(target, wait=None, as_json=False, **kwargs):
@@ -231,6 +256,16 @@ def main():
         help="With --mcp: print the report, contract included, as JSON",
     )
     doctor_parser.add_argument(
+        "--header", action="append", metavar='"NAME: VALUE"', default=[],
+        help="With --mcp or --app: send this header with every request, e.g. "
+             "for a proxy that guards /mcp (repeatable)",
+    )
+    doctor_parser.add_argument(
+        "--bearer-env", metavar="VAR", default=None,
+        help="With --mcp or --app: send Authorization: Bearer <$VAR>, so the "
+             "token stays out of the command line and logs",
+    )
+    doctor_parser.add_argument(
         "--timeout", type=float, default=30.0,
         help="With --mcp: seconds to wait for the whole check (default: 30); "
              "with --wait, for each attempt",
@@ -283,6 +318,8 @@ def main():
             parser.error("--config needs --mcp or --app")
         if args.wait is not None and not checks_mcp:
             parser.error("--wait needs --mcp or --app")
+        if (args.header or args.bearer_env) and not checks_mcp:
+            parser.error("--header and --bearer-env need --mcp or --app")
         if args.app and args.config:
             parser.error("--config needs --mcp: with --app the URL is a temporary "
                          "port that is gone once the check ends. Check with --app, "
@@ -298,9 +335,10 @@ def main():
         if checks_mcp:
             try:
                 invoke_inputs = _parse_invoke_inputs(args.invoke_input)
+                headers = _parse_headers(args.header, args.bearer_env)
             except ValueError as e:
                 parser.error(str(e))
-            options = dict(as_json=args.json, timeout=args.timeout,
+            options = dict(as_json=args.json, timeout=args.timeout, headers=headers or None,
                            invoke=args.invoke or bool(invoke_inputs),
                            invoke_inputs=invoke_inputs, config=args.config,
                            write=args.write, config_path=args.config_path,
