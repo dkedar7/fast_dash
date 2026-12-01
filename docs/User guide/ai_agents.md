@@ -115,6 +115,21 @@ or add it to the project's `.mcp.json`:
     them) is never rewritten, since that would drop them; the command prints
     the entry to add by hand instead. In these cases it exits with status 1.
 
+    If a proxy guards `/mcp`, as the security notes on this page recommend, pass
+    its credentials with `--header "Name: value"` (repeatable), or with
+    `--bearer-env VAR` to send `Authorization: Bearer` with the token from
+    that environment variable, which keeps it out of the command line and CI
+    logs:
+
+    ```console
+    $ fastdash doctor --mcp https://app.example.com/mcp --bearer-env MCP_TOKEN
+    ```
+
+    A 401 or 403 fails at once, even with `--wait`, and says whether
+    credentials were sent. The report names the headers sent but never their
+    values, and `--config` doesn't copy them into the client config: add them
+    there yourself.
+
     By default the check is a single probe, so it fails at once if the app
     hasn't finished starting. Add `--wait` to make it a startup gate: it
     retries while the app is unreachable, `/mcp` still serves the web page, or

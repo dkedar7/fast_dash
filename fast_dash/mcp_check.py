@@ -23,6 +23,11 @@ serving the web page or a 404, no answer) is retried with a short backoff
 until it passes or the window runs out. A failure from a server that did
 answer (missing tools, a bad contract, a failed --invoke) won't fix itself by
 waiting, so it still fails at once.
+
+With ``headers=`` (``--header``/``--bearer-env``, #402) every request,
+the diagnostic probe included, carries those headers, so an /mcp gated by a
+proxy (the setup the AI-agents guide recommends) can be checked. Header
+values never appear in the report.
 """
 
 import asyncio
@@ -30,6 +35,7 @@ import json
 import os
 import re
 import time
+from contextlib import asynccontextmanager
 import urllib.error
 import urllib.request
 
@@ -64,15 +70,38 @@ def _client():
     try:
         from mcp.client.streamable_http import streamable_http_client
     except ImportError:          # older mcp releases spell it streamablehttp_client
-        from mcp.client.streamable_http import (
-            streamablehttp_client as streamable_http_client,
-        )
-    return ClientSession, streamable_http_client
+        from mcp.client.streamable_http import streamablehttp_client
+
+        def open_stream(url, headers=None):
+            return streamablehttp_client(url, headers=headers or None)
+    else:
+        @asynccontextmanager
+        async def open_stream(url, headers=None):
+            # This spelling takes headers on its httpx client, not as an argument.
+            if not headers:
+                async with streamable_http_client(url) as streams:
+                    yield streams
+                return
+            try:
+                from mcp.shared._httpx_utils import create_mcp_http_client
+                http = create_mcp_http_client(headers=headers)
+            except ImportError:
+                import httpx
+                http = httpx.AsyncClient(headers=headers, follow_redirects=True)
+            async with http:
+                async with streamable_http_client(url, http_client=http) as streams:
+                    yield streams
+    return ClientSession, open_stream
 
 
-def _probe(url, timeout=5):
+# Statuses that waiting won't change: the server answered and said no (#402).
+AUTH_STATUSES = (401, 403)
+
+
+def _probe(url, timeout=5, headers=None):
     """Why ``url`` isn't an MCP endpoint, from a plain GET, else None."""
-    req = urllib.request.Request(url, headers={"Accept": "text/event-stream, */*"})
+    req = urllib.request.Request(
+        url, headers={**(headers or {}), "Accept": "text/event-stream, */*"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             ctype = r.headers.get("Content-Type", "")
@@ -81,6 +110,13 @@ def _probe(url, timeout=5):
         if e.code == 404:
             return (f"{url} answered 404: nothing is mounted there. Was the app "
                     "built with mcp_server=True, and is the path /mcp?")
+        if e.code in AUTH_STATUSES:
+            if headers:
+                return (f"{url} answered {e.code}: the server refused the "
+                        f"credentials sent ({', '.join(sorted(headers))}).")
+            return (f"{url} answered {e.code}: the server refused the request. "
+                    "Pass the credentials it needs with --header \"Name: value\" "
+                    "or --bearer-env VAR.")
         return f"{url} answered HTTP {e.code}"
     except (urllib.error.URLError, OSError) as e:
         reason = getattr(e, "reason", e)
@@ -103,13 +139,13 @@ def _summarize_fields(fields, key):
     return ", ".join(f"{f.get('id')}:{f.get(key) or f.get('type') or '?'}" for f in fields)
 
 
-async def _check(url, report, invoke=False, invoke_inputs=None):
-    ClientSession, streamable_http_client = _client()
+async def _check(url, report, invoke=False, invoke_inputs=None, headers=None):
+    ClientSession, open_stream = _client()
 
     def step(name, detail):
         report["steps"].append({"step": name, "ok": True, "detail": detail})
 
-    async with streamable_http_client(url) as (read, write, *_):
+    async with open_stream(url, headers) as (read, write, *_):
         async with ClientSession(read, write) as session:
             init = await session.initialize()
             info = _field(init, "server_info", "serverInfo")
@@ -302,7 +338,7 @@ WAIT_FIRST_DELAY = 0.5
 WAIT_MAX_DELAY = 2.0
 
 
-def _attempt(url, timeout, invoke, invoke_inputs):
+def _attempt(url, timeout, invoke, invoke_inputs, headers=None):
     """One check. Return ``(ok, report, retryable)``.
 
     ``retryable`` is True for the not-up-yet failures a startup race produces
@@ -312,13 +348,14 @@ def _attempt(url, timeout, invoke, invoke_inputs):
     report = {"url": url, "steps": []}
     try:
         asyncio.run(asyncio.wait_for(
-            _check(url, report, invoke=invoke, invoke_inputs=invoke_inputs), timeout))
+            _check(url, report, invoke=invoke, invoke_inputs=invoke_inputs,
+                   headers=headers), timeout))
         report["ok"] = True
         return True, report, False
     except CheckFailed as e:
         error, retryable = str(e), False
     except asyncio.TimeoutError:
-        cause = _probe(url)
+        cause = _probe(url, headers=headers)
         error = f"no answer within {timeout:g}s" + (f": {cause}" if cause else "")
         retryable = True
     except (KeyboardInterrupt, SystemExit):
@@ -328,14 +365,18 @@ def _attempt(url, timeout, invoke, invoke_inputs):
         if isinstance(inner, CheckFailed):             # raised inside the session's task group
             error, retryable = str(inner), False
         else:
-            error = _probe(url) or f"{type(e).__name__}: {_first_cause(e)}"
-            retryable = True
+            cause = _probe(url, headers=headers)
+            error = cause or f"{type(e).__name__}: {_first_cause(e)}"
+            # A refusal won't change by waiting (#402); anything else may be boot.
+            retryable = not (cause and any(f"answered {s}:" in cause
+                                           for s in AUTH_STATUSES))
     report.update(ok=False, error=error)
     return False, report, retryable
 
 
 def check_mcp(url, timeout=30.0, invoke=False, invoke_inputs=None, config=None,
-              write=False, config_path=None, force=False, wait=None, give_up=None):
+              write=False, config_path=None, force=False, wait=None, give_up=None,
+              headers=None):
     """Run the checks against ``url``. Return ``(ok, report)``; never raises.
 
     ``invoke=True`` also runs the app once with its current values, updated by
@@ -352,9 +393,11 @@ def check_mcp(url, timeout=30.0, invoke=False, invoke_inputs=None, config=None,
     ``give_up`` (a callable returning a reason or None) is asked after each
     not-up-yet failure; a reason ends the wait at once with that error (used
     by ``--app`` when the app process has exited, #395).
+    ``headers`` go with every request (#402); only their names are reported,
+    under ``report["headers_sent"]``.
     """
     if not wait:
-        ok, report, _ = _attempt(url, timeout, invoke, invoke_inputs)
+        ok, report, _ = _attempt(url, timeout, invoke, invoke_inputs, headers)
     else:
         start = time.monotonic()
         deadline = start + wait
@@ -362,7 +405,7 @@ def check_mcp(url, timeout=30.0, invoke=False, invoke_inputs=None, config=None,
         while True:
             attempts += 1
             budget = min(timeout, max(deadline - time.monotonic(), 0.5))
-            ok, report, retryable = _attempt(url, budget, invoke, invoke_inputs)
+            ok, report, retryable = _attempt(url, budget, invoke, invoke_inputs, headers)
             if ok or not retryable:
                 break
             reason = give_up() if give_up else None
@@ -378,6 +421,8 @@ def check_mcp(url, timeout=30.0, invoke=False, invoke_inputs=None, config=None,
             delay = min(delay * 2, WAIT_MAX_DELAY)
         report["wait"] = {"seconds": wait, "attempts": attempts,
                           "elapsed": round(time.monotonic() - start, 1)}
+    if headers:
+        report["headers_sent"] = sorted(headers)          # names only, never values
     if ok and config:
         # Only for a healthy surface: a config for a broken one wastes a paste.
         name = server_name((report.get("contract") or {}).get("title"))
@@ -425,6 +470,10 @@ def print_report(ok, report, header=True):
             print(f"Not written: {report['write_error']}")
         else:
             _print_configs(report.get("config"))
+        if report.get("config") and report.get("headers_sent"):
+            print(f"Not included: the {', '.join(report['headers_sent'])} header(s). "
+                  "Add the credentials to the client's config yourself, and keep "
+                  "the token out of files you commit.")
     else:
         print(f"Problem: {report['error']}")
 

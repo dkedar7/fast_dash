@@ -469,7 +469,7 @@ def test_check_mcp_wait_stops_retrying_on_success(monkeypatch):
     results.append((True, {"url": "u", "steps": [], "ok": True}, False))
     calls = []
 
-    def fake(url, timeout, invoke, invoke_inputs):
+    def fake(url, timeout, invoke, invoke_inputs, headers=None):
         calls.append(timeout)
         return results[len(calls) - 1]
 
@@ -486,6 +486,101 @@ def test_check_mcp_wait_stops_retrying_on_success(monkeypatch):
     ["--mcp", "http://x/mcp", "--wait", "-5"],
 ])
 def test_wait_flag_usage_errors(monkeypatch, args):
+    monkeypatch.setattr(sys, "argv", ["fastdash", "doctor", *args])
+    with pytest.raises(SystemExit):
+        cli.main()
+
+
+# --- --header / --bearer-env: check an /mcp behind an auth proxy (#402) ------
+
+TOKEN = "s3cret-token-402"
+
+
+def _gated(token=TOKEN):
+    """An app whose /mcp needs a bearer token, as a proxy in front would."""
+    from flask import Response, request
+    app = FastDash(callback_fn=plot_bars, mcp_server=True, title="Plot Bars")
+
+    @app.server.before_request
+    def gate():
+        if request.path.startswith("/mcp") and \
+                request.headers.get("Authorization", "") != f"Bearer {token}":
+            return Response('{"error":"unauthorized"}', status=401,
+                            content_type="application/json")
+    return app
+
+
+def test_gated_mcp_without_credentials_says_how_to_pass_them(serve, monkeypatch, capsys):
+    url = serve(_gated())
+    code, out = _doctor(monkeypatch, capsys, "--mcp", url, "--timeout", "30")
+    assert code == 1
+    assert "answered 401: the server refused the request" in out
+    assert '--header "Name: value"' in out and "--bearer-env" in out
+
+
+def test_header_reaches_a_gated_mcp_and_is_never_reported(serve, monkeypatch, capsys):
+    url = serve(_gated())
+    code, out = _doctor(monkeypatch, capsys, "--mcp", url, "--timeout", "60", "--json",
+                        "--header", f"Authorization: Bearer {TOKEN}",
+                        "--header", "X-Trace: on")
+    report = json.loads(out)
+    assert code == 0, report
+    assert report["headers_sent"] == ["Authorization", "X-Trace"]
+    assert TOKEN not in out
+
+
+def test_bearer_env_reads_the_token_from_the_environment(serve, monkeypatch, capsys):
+    url = serve(_gated())
+    monkeypatch.setenv("MCP_TOKEN_402", TOKEN)
+    code, out = _doctor(monkeypatch, capsys, "--mcp", url, "--timeout", "60",
+                        "--bearer-env", "MCP_TOKEN_402", "--invoke")
+    assert code == 0, out
+    assert "MCP surface healthy." in out and TOKEN not in out
+
+
+def test_wrong_credentials_fail_at_once_even_with_wait(serve, monkeypatch, capsys):
+    url = serve(_gated())
+    t = time.monotonic()
+    code, out = _doctor(monkeypatch, capsys, "--mcp", url, "--wait", "120", "--json",
+                        "--header", "Authorization: Bearer wrong-value-402")
+    report = json.loads(out)
+    assert code == 1 and report["wait"]["attempts"] == 1
+    assert time.monotonic() - t < 60
+    assert "refused the credentials sent (Authorization)" in report["error"]
+    assert "wrong-value-402" not in out
+
+
+def test_config_with_headers_says_credentials_are_not_copied(serve, monkeypatch, capsys):
+    url = serve(_gated())
+    code, out = _doctor(monkeypatch, capsys, "--mcp", url, "--timeout", "60",
+                        "--header", f"Authorization: Bearer {TOKEN}", "--config", "claude")
+    assert code == 0, out
+    assert "Not included: the Authorization header(s)." in out
+    assert TOKEN not in out
+
+
+def test_parse_headers(monkeypatch):
+    assert cli._parse_headers(["A: 1", "B:two:three", "C:"]) == \
+        {"A": "1", "B": "two:three", "C": ""}
+    monkeypatch.setenv("TOK_402", " abc ")
+    assert cli._parse_headers([], "TOK_402") == {"Authorization": "Bearer abc"}
+    for bad in (["Authorization Bearer leaky-402"], [": v"], ["Bad Name: v"]):
+        with pytest.raises(ValueError) as e:
+            cli._parse_headers(bad)
+        assert "leaky-402" not in str(e.value)
+    monkeypatch.delenv("TOK_402")
+    with pytest.raises(ValueError, match=r"\$TOK_402 is not set"):
+        cli._parse_headers([], "TOK_402")
+
+
+@pytest.mark.parametrize("args", [
+    ["--header", "A: b"],
+    ["--bearer-env", "X"],
+    ["--mcp", "http://x/mcp", "--header", "no colon here"],
+    ["--mcp", "http://x/mcp", "--bearer-env", "SURELY_UNSET_VAR_402"],
+])
+def test_header_flag_usage_errors(monkeypatch, args):
+    monkeypatch.delenv("SURELY_UNSET_VAR_402", raising=False)
     monkeypatch.setattr(sys, "argv", ["fastdash", "doctor", *args])
     with pytest.raises(SystemExit):
         cli.main()

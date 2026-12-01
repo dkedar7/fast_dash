@@ -93,7 +93,7 @@ def test_check_mcp_give_up_ends_the_wait(monkeypatch):
     from fast_dash import mcp_check
     calls = []
 
-    def fake(url, timeout, invoke, invoke_inputs):
+    def fake(url, timeout, invoke, invoke_inputs, headers=None):
         calls.append(1)
         return False, {"url": url, "steps": [], "ok": False, "error": "refused"}, True
 
