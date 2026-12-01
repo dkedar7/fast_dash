@@ -1,4 +1,17 @@
-# Release 0.7.29
+# Release 0.7.30
+
+## 0.7.30 (2026-12-01)
+
+### Added
+- **`fastdash doctor --header "Name: value"` and `--bearer-env VAR`** (#402).
+  `doctor --mcp` (and `--app`) can now check an `/mcp` that a proxy guards,
+  the setup the AI-agents guide recommends. `--header` is repeatable;
+  `--bearer-env VAR` sends `Authorization: Bearer` with the token from that
+  environment variable, keeping it out of the command line and CI logs.
+  `check_mcp(headers=)` is the library form. A 401 or 403 now says whether
+  credentials were sent and how to pass them, and fails at once even with
+  `--wait`. The report names the headers sent, never their values, and
+  `--config` doesn't copy them into the client config.
 
 ## 0.7.29 (2026-11-30)
 
