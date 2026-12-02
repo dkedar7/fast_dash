@@ -1,6 +1,6 @@
-# Release 0.7.30
+# Release 0.7.31
 
-## Unreleased
+## 0.7.31 (2026-12-02)
 
 ### Fixed
 - **`set_form` rejects a prop name the widget doesn't have** (#405). A typo
