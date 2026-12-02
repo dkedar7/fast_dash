@@ -1284,6 +1284,14 @@ its current value — so a reconnecting (or second) agent can discover and drive
 form without remembering the spec it sent. From there, <code>set_inputs(...)</code> + <code>invoke()</code>
 run it, validated against the very specs the form was built from: a value outside
 that slider's <code>0..10</code> is rejected exactly as it would be on a static app.</p>
+<p>Each key in <code>props</code> must be a real prop of that widget. A misspelled one
+(<code>minimum</code> for <code>min</code>) is rejected along with the whole form, with a
+suggestion and the widget's allowed props, rather than building a slider with
+no bounds:</p>
+<div class="highlight"><pre><span></span><code><span class="n">set_form</span><span class="p">(</span><span class="n">specs</span><span class="o">=</span><span class="p">[{</span><span class="s2">&quot;name&quot;</span><span class="p">:</span> <span class="s2">&quot;rating&quot;</span><span class="p">,</span> <span class="s2">&quot;type&quot;</span><span class="p">:</span> <span class="s2">&quot;Slider&quot;</span><span class="p">,</span> <span class="s2">&quot;props&quot;</span><span class="p">:</span> <span class="p">{</span><span class="s2">&quot;minimum&quot;</span><span class="p">:</span> <span class="mi">0</span><span class="p">}}])</span>
+<span class="c1"># {&quot;ok&quot;: False, &quot;error&quot;: &quot;invalid spec: Unknown prop(s) [&#39;minimum&#39;] for type</span>
+<span class="c1">#  &#39;Slider&#39; on field &#39;rating&#39; (&#39;minimum&#39;: did you mean &#39;min&#39;?). Allowed: [...]&quot;}</span>
+</code></pre></div>
 <h2 id="real-time-push-opt-in">Real-time push (opt-in)</h2>
 <p>On the default Flask backend, agent mutations reach the browser via a ~500 ms
 polling drain. Install the <code>fastapi</code> extra and pass <code>backend="fastapi"</code> to run
