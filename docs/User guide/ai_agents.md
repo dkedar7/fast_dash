@@ -459,6 +459,17 @@ form without remembering the spec it sent. From there, `set_inputs(...)` + `invo
 run it, validated against the very specs the form was built from: a value outside
 that slider's `0..10` is rejected exactly as it would be on a static app.
 
+Each key in `props` must be a real prop of that widget. A misspelled one
+(`minimum` for `min`) is rejected along with the whole form, with a
+suggestion and the widget's allowed props, rather than building a slider with
+no bounds:
+
+```python
+set_form(specs=[{"name": "rating", "type": "Slider", "props": {"minimum": 0}}])
+# {"ok": False, "error": "invalid spec: Unknown prop(s) ['minimum'] for type
+#  'Slider' on field 'rating' ('minimum': did you mean 'min'?). Allowed: [...]"}
+```
+
 ## Real-time push (opt-in)
 
 On the default Flask backend, agent mutations reach the browser via a ~500 ms
