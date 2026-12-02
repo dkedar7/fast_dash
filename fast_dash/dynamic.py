@@ -19,7 +19,9 @@ selector:
 from __future__ import annotations
 
 import copy
+import difflib
 import inspect
+import warnings
 from typing import Any, Callable, Iterable
 
 import dash
@@ -109,6 +111,35 @@ def _humanize(name: str) -> str:
     return name.replace("_", " ").replace("-", " ").strip().title()
 
 
+def _check_props(props: dict, factory: Any, type_: str, name: str) -> None:
+    """Reject prop names the widget doesn't have (#405).
+
+    Dash silently drops an attribute that isn't one of the component's props,
+    so a typo (``minimum`` for ``min``) built a widget without that setting
+    while ``set_form`` said ok and ``describe_app`` echoed the typo back as a
+    real prop. ``id`` is reserved: Fast Dash assigns it.
+    """
+    allowed = sorted(set(getattr(factory, "_prop_names", ())) - {"id"})
+    wildcards = tuple(getattr(factory, "_valid_wildcard_attributes", ()) or ())
+    unknown = [k for k in props
+               if not isinstance(k, str)
+               or (k not in allowed and not (wildcards and k.startswith(wildcards)))]
+    if not unknown:
+        return
+    hints = []
+    for k in unknown:
+        close = difflib.get_close_matches(str(k), allowed, n=1)
+        if k == "id":
+            hints.append("'id' is set by Fast Dash; use the spec's 'name'")
+        elif close:
+            hints.append(f"{k!r}: did you mean {close[0]!r}?")
+    raise ValueError(
+        f"Unknown prop(s) {unknown} for type {type_!r} on field {name!r}"
+        + (f" ({'; '.join(hints)})" if hints else "")
+        + f". Allowed: {allowed}"
+    )
+
+
 def _spec_to_component(spec: dict, registry: dict | None = None) -> Any:
     """Instantiate a FastComponent from a single UI spec dict.
 
@@ -134,7 +165,14 @@ def _spec_to_component(spec: dict, registry: dict | None = None) -> Any:
         )
 
     factory = registry[type_]
-    props = dict(spec.get("props") or {})
+    raw_props = spec.get("props") or {}
+    if not isinstance(raw_props, dict):
+        raise TypeError(
+            f"'props' for field {name!r} must be an object of prop names to "
+            f"values, got {type(raw_props).__name__}"
+        )
+    props = dict(raw_props)
+    _check_props(props, factory, type_, name)
     # Pass props through Fastify.__call__ → deep-copies the component and
     # setattrs each kwarg, which Dash picks up as a prop override.
     comp = factory(**props) if props else copy.deepcopy(factory)
@@ -163,7 +201,8 @@ def render_spec(specs: Iterable[dict], container_id: str = "dyn-form",
             "type": "Slider",       # required, key in COMPONENT_REGISTRY
             "label": "Optional",    # falls back to title-cased name
             "value": 0.5,           # optional initial value
-            "props": {"min": 0, "max": 1, "step": 0.05},  # forwarded to inner Dash component
+            "props": {"min": 0, "max": 1, "step": 0.05},  # forwarded to inner Dash component;
+                                    # a name it doesn't have raises ValueError
             "span": 6              # grid width out of 12 (grid mode only)
         }
 
@@ -444,7 +483,12 @@ class DynamicDash:
                     return no_update
                 try:
                     children = render_spec(specs).children
-                except Exception:
+                except Exception as e:
+                    # Keep the current form, but say why: a misspelled prop
+                    # (#405) or type would otherwise just leave it unchanged.
+                    warnings.warn(f"fast_dash: spec_resolver returned a form that "
+                                  f"can't be built, so the form wasn't changed: {e}",
+                                  stacklevel=1)
                     return no_update
                 self._sync_form_contract(specs, parent_value)
                 return children

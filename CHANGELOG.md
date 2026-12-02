@@ -1,5 +1,18 @@
 # Release 0.7.30
 
+## Unreleased
+
+### Fixed
+- **`set_form` rejects a prop name the widget doesn't have** (#405). A typo
+  such as `"minimum"` for a Slider's `"min"` was dropped by Dash, so the form
+  built with no bound while `set_form` returned `ok: true` and `describe_app`
+  echoed the typo back as a real prop. Now the whole form is refused, as an
+  unknown `type` already was, with a "did you mean" hint and the widget's
+  allowed props. `props` that isn't an object, and `id` (Fast Dash assigns
+  it), are refused too. The check lives in the spec builder, so a
+  `spec_resolver` or chat-canvas spec with a misspelled prop now raises
+  instead of rendering without it.
+
 ## 0.7.30 (2026-12-01)
 
 ### Added
