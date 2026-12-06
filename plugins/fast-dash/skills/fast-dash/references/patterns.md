@@ -240,7 +240,7 @@ app = DynamicDash(
 app.run(port=8052)                    # MCP at :8052/mcp
 ```
 
-The agent calls `set_form(specs=[{"name": "technical", "type": "Slider", "props": {"min": 0, "max": 10}}, ...])` (`list_component_types()` lists the legal types), then `invoke()`. Fields left alone run with their defaults; `Markdown` specs are display-only.
+The agent calls `set_form(specs=[{"name": "technical", "type": "Slider", "props": {"min": 0, "max": 10}}, ...])` (`list_component_types()` lists the legal types and each one's common props; `list_component_types(component_type="Slider")` lists every prop a type accepts), then `invoke()`. Fields left alone run with their defaults; `Markdown` specs are display-only.
 
 ## 14. Chat apps
 

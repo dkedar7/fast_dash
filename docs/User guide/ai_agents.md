@@ -202,7 +202,7 @@ or add it to the project's `.mcp.json`:
 | `invoke(inputs=None)` | Fast Dash | Run the callback (optionally setting inputs first), in one call |
 | `set_form(specs)` | Fast Dash | Generate a form at runtime (`DynamicDash` only) |
 | `get_invocation(index)` | Fast Dash | Fetch a past run's full kwargs + result |
-| `list_component_types()` | Fast Dash | List the legal component types for `set_form` |
+| `list_component_types(component_type=None)` | Fast Dash | List the legal component types for `set_form` and their common props; name one type to get every prop it accepts |
 | `dash://layout`, `dash://components`, `get_dash_component` | Dash (native) | Read the static component tree (ids + Dash widget types) |
 
 `component_id` is the **parameter name** itself (e.g. `"n"`, `"color"`).
@@ -465,6 +465,13 @@ its current value — so a reconnecting (or second) agent can discover and drive
 form without remembering the spec it sent. From there, `set_inputs(...)` + `invoke()`
 run it, validated against the very specs the form was built from: a value outside
 that slider's `0..10` is rejected exactly as it would be on a static app.
+
+To build a valid spec on the first call, ask `list_component_types()`. Its
+`common_props` gives each type's usual props (a Slider's `min`, `max`, `step`
+and `marks`; a Select's `data`), and `list_component_types(component_type="Slider")`
+lists every prop the type accepts (`allowed_props`), the ones `set_input` and
+`invoke` check values against (`enforced_props`), and the prop that holds its
+value (`value_prop`).
 
 Each key in `props` must be a real prop of that widget. A misspelled one
 (`minimum` for `min`) is rejected along with the whole form, with a

@@ -111,6 +111,62 @@ def _humanize(name: str) -> str:
     return name.replace("_", " ").replace("-", " ").strip().title()
 
 
+# The props an agent most often needs per type, so list_component_types can
+# answer "how do I use it" without the 100-odd styling props of a Mantine
+# widget (#411). Every name must be a real prop of the widget (tested).
+COMMON_PROPS: dict[str, list[str]] = {
+    "Text": ["placeholder", "autosize", "minRows", "maxRows"],
+    "TextInput": ["placeholder"],
+    "TextArea": ["placeholder", "autosize", "minRows", "maxRows"],
+    "NumberInput": ["min", "max", "step", "placeholder", "decimalScale"],
+    "Slider": ["min", "max", "step", "marks"],
+    "Select": ["data", "placeholder", "searchable", "clearable"],
+    "MultiSelect": ["data", "placeholder", "searchable", "clearable", "maxValues"],
+    "Switch": ["onLabel", "offLabel"],
+    "DateInput": ["minDate", "maxDate", "valueFormat", "placeholder"],
+    "DateTimeInput": ["minDate", "maxDate", "valueFormat", "placeholder"],
+    "DateRange": ["minDate", "maxDate", "valueFormat", "placeholder"],
+    "ColorInput": ["format", "swatches"],
+    "PasswordInput": ["placeholder"],
+    "Markdown": ["children"],
+    "Upload": ["accept", "max_size", "multiple"],
+    "UploadImage": ["accept", "max_size", "multiple"],
+}
+
+# The props whose values set_input / invoke check a value against: a
+# dropdown's options, a number's bounds.
+ENFORCED_PROPS = ("data", "min", "max")
+
+
+def _allowed_props(factory: Any) -> list[str]:
+    """Every prop name a spec may set on ``factory``'s widget, sorted.
+
+    ``id`` is left out: Fast Dash assigns it. A widget that takes ``data-*`` /
+    ``aria-*`` attributes lists them in that wildcard form.
+    """
+    return sorted(set(getattr(factory, "_prop_names", ())) - {"id"})
+
+
+def component_type_info(type_: str, registry: dict | None = None) -> dict:
+    """How to use one spec ``type``: its props, for ``list_component_types`` (#411).
+
+    Raises ``ValueError`` (with the legal types) for an unknown type.
+    """
+    if registry is None:
+        registry = COMPONENT_REGISTRY
+    if type_ not in registry:
+        raise ValueError(f"Unknown component type {type_!r}. Allowed: {sorted(registry)}")
+    factory = registry[type_]
+    allowed = _allowed_props(factory)
+    return {
+        "type": type_,
+        "value_prop": getattr(factory, "component_property", None),
+        "common_props": [p for p in COMMON_PROPS.get(type_, []) if p in allowed],
+        "enforced_props": [p for p in ENFORCED_PROPS if p in allowed],
+        "allowed_props": allowed,
+    }
+
+
 def _check_props(props: dict, factory: Any, type_: str, name: str) -> None:
     """Reject prop names the widget doesn't have (#405).
 
@@ -119,7 +175,7 @@ def _check_props(props: dict, factory: Any, type_: str, name: str) -> None:
     while ``set_form`` said ok and ``describe_app`` echoed the typo back as a
     real prop. ``id`` is reserved: Fast Dash assigns it.
     """
-    allowed = sorted(set(getattr(factory, "_prop_names", ())) - {"id"})
+    allowed = _allowed_props(factory)
     wildcards = tuple(getattr(factory, "_valid_wildcard_attributes", ()) or ())
     unknown = [k for k in props
                if not isinstance(k, str)

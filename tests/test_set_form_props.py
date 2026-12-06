@@ -110,3 +110,39 @@ def test_resolver_form_with_a_bad_prop_warns_instead_of_failing_silently():
         warnings.simplefilter("always")
         assert fn("a") is no_update                     # the current form stands
     assert any("can't be built" in str(x.message) and "minimum" in str(x.message) for x in w)
+
+
+# --- #411: list_component_types says how to use each type ------------------ #
+
+def test_list_component_types_gives_common_props(call):
+    out = call("list_component_types")
+    assert "Slider" in out["types"] and out["display_only"] == ["Markdown"]   # unchanged
+    assert out["common_props"]["Slider"] == ["min", "max", "step", "marks"]
+    assert "data" in out["common_props"]["Select"]
+    assert set(out["common_props"]) == set(out["types"])
+
+
+def test_one_type_in_full(call):
+    out = call("list_component_types", {"component_type": "Slider"})
+    assert out["type"] == "Slider" and out["value_prop"] == "value"
+    assert out["enforced_props"] == ["min", "max"] and out["display_only"] is False
+    assert {"min", "max", "step", "marks"} <= set(out["allowed_props"])
+    assert "id" not in out["allowed_props"]
+    assert call("list_component_types", {"component_type": "Select"})["enforced_props"] == ["data"]
+    assert call("list_component_types", {"component_type": "Markdown"})["display_only"] is True
+    bad = call("list_component_types", {"component_type": "Slidr"})
+    assert bad["ok"] is False and "Allowed:" in bad["error"]
+
+
+def test_a_spec_built_from_the_advertised_props_is_accepted(call):
+    lct = call("list_component_types")
+    specs = []
+    for t in lct["types"]:
+        info = call("list_component_types", {"component_type": t})
+        assert set(info["common_props"]) <= set(info["allowed_props"]), t
+        # Every allowed prop name passes set_form's check (values aside).
+        _spec_to_component({"name": "x", "type": t,
+                            "props": {p: None for p in info["allowed_props"] if "*" not in p}})
+        specs.append({"name": f"f_{t}", "type": t})
+    specs[[s["type"] for s in specs].index("Slider")]["props"] = {"min": 0, "max": 10}
+    assert call("set_form", {"specs": specs})["ok"] is True
