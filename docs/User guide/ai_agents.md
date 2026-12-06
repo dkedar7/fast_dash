@@ -208,7 +208,10 @@ or add it to the project's `.mcp.json`:
 `component_id` is the **parameter name** itself (e.g. `"n"`, `"color"`).
 
 Outputs come back as data: text whole, a table's first 100 rows, a Plotly
-figure's `data` and `layout`. An **image output** (a PIL image, a matplotlib
+figure's `data` and `layout`. A table or figure carries a `type` of
+`"DataFrame"` or `"Figure"`, in full payloads and summaries alike, so match on
+that to tell output kinds apart. (To rebuild a figure with
+`go.Figure(...)`, drop the `type` key first.) An **image output** (a PIL image, a matplotlib
 figure or a `data:image/...` string) can't be read as JSON, so `invoke` and
 `get_invocation` also return it as an MCP image content block: a PNG that a
 vision-capable agent sees just as the user does. Its JSON entry keeps the

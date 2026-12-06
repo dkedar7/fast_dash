@@ -419,3 +419,23 @@ def test_file_upload_takes_any_data_uri():
     assert call("describe_app")["inputs"][0]["tag"] == "Upload"
     assert call("invoke", {"inputs": {"f": "data:text/plain;base64,aGVsbG8="}})["ok"] is True
     assert call("invoke", {"inputs": {"f": "hello world"}})["errors"]["f"].startswith("expected a data URI")
+
+
+# --- #410 ------------------------------------------------------------------ #
+
+def test_figure_type_token_is_in_every_payload():
+    def plot_bars(n: int = 3) -> go.Figure:
+        return go.Figure(go.Bar(y=list(range(1, n + 1))))
+    call = _mcp(FastDash(callback_fn=plot_bars, mcp_server=True))
+    for n in (3, 3000):                                   # whole, then summarized
+        r = call("invoke", {"inputs": {"n": n}})
+        gi = call("get_invocation", {"index": r["history_index"]})
+        cur = call("describe_app")["outputs"][0]["current_value"]
+        for payload in (next(iter(r["outputs"].values())),
+                        next(iter(gi["outputs"].values())),
+                        next(iter(gi["outputs_summary"].values())), cur):
+            assert payload["type"] == "Figure", (n, payload)
+    small = next(iter(call("invoke", {"inputs": {"n": 3}})["outputs"].values()))
+    assert small["data"][0]["type"] == "bar"              # the trace type is untouched
+    rebuilt = go.Figure({k: v for k, v in small.items() if k != "type"})
+    assert list(rebuilt.data[0].y) == [1, 2, 3]

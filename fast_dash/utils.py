@@ -594,6 +594,11 @@ def _figure_for_mcp(fig):
     the payload and tells an agent nothing (#305). Name the template when it
     is a registered one (``"plotly"``, ``"plotly_white"``, ...) and drop it
     otherwise. The browser still renders the themed figure.
+
+    The payload leads with ``"type": "Figure"``, the token the summary uses,
+    so an agent recognizes a figure the same way whatever its size and
+    whichever tool returned it (#410, as #399 did for DataFrame). Drop that
+    key before rebuilding a ``go.Figure`` from the payload.
     """
     out = _plain_json(fig.to_dict())
     layout = out.get("layout")
@@ -614,7 +619,7 @@ def _figure_for_mcp(fig):
             layout["template"] = name
         else:
             del layout["template"]
-    return out
+    return {"type": "Figure", **out}
 
 
 # Largest image (base64 characters) handed to an agent as an image block;
