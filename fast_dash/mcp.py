@@ -1392,6 +1392,14 @@ def _describe_static_inputs(fd, snapshot):
             # The value shape a date widget emits, so an agent can build one
             # even for a required input with no default (#288).
             entry["props"] = {**(entry.get("props") or {}), "format": _DATE_FORMATS[tag]}
+        # The cascade edge (#409): the parent whose value drives this input's
+        # options or value. The same attribute _rerun_dependents follows for
+        # set_input's "updated", so the contract and the reply agree.
+        parent = getattr(components.get(cid), "_depends_on_parent", None)
+        if parent is None and p is not None and isinstance(p.default, depends_on):
+            parent = p.default.parent
+        if parent is not None:
+            entry["depends_on"] = str(parent)
         contract.append(entry)
     return contract
 

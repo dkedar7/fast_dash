@@ -240,7 +240,11 @@ use that to build a valid `invoke` call:
 ```
 
 `required: true` marks a parameter with no default: `invoke` refuses to run
-without it and names what's missing. An output's `id` comes from the variable
+without it and names what's missing. An input declared with
+`depends_on("country", ...)` also carries `"depends_on": "country"`: its
+`options` (or value) are recomputed from that parent, so set the parent first.
+Changing the parent re-runs the child, and `set_input` lists it under
+`"updated"`. Independent inputs have no `depends_on` key. An output's `id` comes from the variable
 the function returns (`return bars` gives `output_bars`); a function that
 returns an expression gets `output_output_1`, `output_output_2`, and so on. `tag` is the widget the hint became — a `str` input can be a single-line
 `TextInput`, a multi-line `TextArea` or a `ColorInput`, and they are not

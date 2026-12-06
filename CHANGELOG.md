@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+- **`describe_app` names each cascading input's parent** (#409). An input
+  declared with `depends_on("country", ...)` now carries
+  `"depends_on": "country"`, so an agent can see from the contract that the
+  input's options and value follow that parent, and set parents first. It
+  is the same edge `set_input` already reported after the fact under
+  `"updated"`. Independent inputs don't get the key.
+
 ### Fixed
 - **A Plotly figure output carries `"type": "Figure"` in full payloads too**
   (#410). Only summaries had it (`get_invocation.outputs_summary`, a
