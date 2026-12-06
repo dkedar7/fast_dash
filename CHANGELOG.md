@@ -1,5 +1,16 @@
 # Release 0.7.31
 
+## Unreleased
+
+### Fixed
+- **A Plotly figure output carries `"type": "Figure"` in full payloads too**
+  (#410). Only summaries had it (`get_invocation.outputs_summary`, a
+  summarized `describe_app` `current_value`). `invoke`, `get_invocation.outputs`
+  and a small `describe_app` `current_value` returned a bare
+  `{"data", "layout"}`, so the token came and went with the tool and the
+  figure's size, the instability #399 fixed for DataFrame. Code that rebuilds
+  a figure with `go.Figure(payload)` must now drop the `type` key first.
+
 ## 0.7.31 (2026-12-02)
 
 ### Fixed
