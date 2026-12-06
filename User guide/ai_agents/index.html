@@ -1065,9 +1065,9 @@ unavailable</code>.</p>
 <td>Fetch a past run's full kwargs + result</td>
 </tr>
 <tr>
-<td><code>list_component_types()</code></td>
+<td><code>list_component_types(component_type=None)</code></td>
 <td>Fast Dash</td>
-<td>List the legal component types for <code>set_form</code></td>
+<td>List the legal component types for <code>set_form</code> and their common props; name one type to get every prop it accepts</td>
 </tr>
 <tr>
 <td><code>dash://layout</code>, <code>dash://components</code>, <code>get_dash_component</code></td>
@@ -1078,7 +1078,10 @@ unavailable</code>.</p>
 </table>
 <p><code>component_id</code> is the <strong>parameter name</strong> itself (e.g. <code>"n"</code>, <code>"color"</code>).</p>
 <p>Outputs come back as data: text whole, a table's first 100 rows, a Plotly
-figure's <code>data</code> and <code>layout</code>. An <strong>image output</strong> (a PIL image, a matplotlib
+figure's <code>data</code> and <code>layout</code>. A table or figure carries a <code>type</code> of
+<code>"DataFrame"</code> or <code>"Figure"</code>, in full payloads and summaries alike, so match on
+that to tell output kinds apart. (To rebuild a figure with
+<code>go.Figure(...)</code>, drop the <code>type</code> key first.) An <strong>image output</strong> (a PIL image, a matplotlib
 figure or a <code>data:image/...</code> string) can't be read as JSON, so <code>invoke</code> and
 <code>get_invocation</code> also return it as an MCP image content block: a PNG that a
 vision-capable agent sees just as the user does. Its JSON entry keeps the
@@ -1102,7 +1105,11 @@ use that to build a valid <code>invoke</code> call:</p>
 <span class="p">}</span>
 </code></pre></div>
 <p><code>required: true</code> marks a parameter with no default: <code>invoke</code> refuses to run
-without it and names what's missing. An output's <code>id</code> comes from the variable
+without it and names what's missing. An input declared with
+<code>depends_on("country", ...)</code> also carries <code>"depends_on": "country"</code>: its
+<code>options</code> (or value) are recomputed from that parent, so set the parent first.
+Changing the parent re-runs the child, and <code>set_input</code> lists it under
+<code>"updated"</code>. Independent inputs have no <code>depends_on</code> key. An output's <code>id</code> comes from the variable
 the function returns (<code>return bars</code> gives <code>output_bars</code>); a function that
 returns an expression gets <code>output_output_1</code>, <code>output_output_2</code>, and so on. <code>tag</code> is the widget the hint became — a <code>str</code> input can be a single-line
 <code>TextInput</code>, a multi-line <code>TextArea</code> or a <code>ColorInput</code>, and they are not
@@ -1284,6 +1291,12 @@ its current value — so a reconnecting (or second) agent can discover and drive
 form without remembering the spec it sent. From there, <code>set_inputs(...)</code> + <code>invoke()</code>
 run it, validated against the very specs the form was built from: a value outside
 that slider's <code>0..10</code> is rejected exactly as it would be on a static app.</p>
+<p>To build a valid spec on the first call, ask <code>list_component_types()</code>. Its
+<code>common_props</code> gives each type's usual props (a Slider's <code>min</code>, <code>max</code>, <code>step</code>
+and <code>marks</code>; a Select's <code>data</code>), and <code>list_component_types(component_type="Slider")</code>
+lists every prop the type accepts (<code>allowed_props</code>), the ones <code>set_input</code> and
+<code>invoke</code> check values against (<code>enforced_props</code>), and the prop that holds its
+value (<code>value_prop</code>).</p>
 <p>Each key in <code>props</code> must be a real prop of that widget. A misspelled one
 (<code>minimum</code> for <code>min</code>) is rejected along with the whole form, with a
 suggestion and the widget's allowed props, rather than building a slider with
