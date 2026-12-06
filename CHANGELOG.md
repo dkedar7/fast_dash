@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Added
+- **`list_component_types` says how to use each type, not just its name**
+  (#411). It now returns `common_props`, each type's usual props (a Slider's
+  `min`/`max`/`step`/`marks`, a Select's `data`), so an agent can build a
+  valid `set_form` spec without first hitting the #405 rejection.
+  `list_component_types(component_type="Slider")` gives one type in full:
+  `allowed_props` (everything `set_form` accepts), `enforced_props` (what
+  `set_input`/`invoke` check values against) and `value_prop`. `types` and
+  `display_only` are unchanged.
 - **`describe_app` names each cascading input's parent** (#409). An input
   declared with `depends_on("country", ...)` now carries
   `"depends_on": "country"`, so an agent can see from the contract that the

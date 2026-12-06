@@ -2270,13 +2270,32 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
 
     @mcp_enabled(name="list_component_types", expose_docstring=True)
     @_structured_errors
-    def list_component_types() -> dict:
-        """List the legal ``type`` values for a DynamicDash UI spec.
+    def list_component_types(component_type: str = None) -> dict:
+        """List the legal ``type`` values for a DynamicDash UI spec, and their props.
 
         ``display_only`` names the types that show content but are not inputs:
         they never appear in describe_app and are never passed to the callback.
+        ``common_props`` gives, per type, the props most specs need (a Slider's
+        ``min``/``max``/``step``, a Select's ``data`` options), to put under a
+        spec's ``"props"``.
+
+        Pass ``component_type`` (e.g. ``"Slider"``) for that type alone:
+        ``allowed_props`` is every prop it accepts (``set_form`` rejects any
+        other), ``enforced_props`` the ones ``set_input``/``invoke`` check a
+        value against, and ``value_prop`` the prop that holds its value.
         """
-        return {"types": _component_types(), "display_only": sorted(_DISPLAY_ONLY)}
+        from fast_dash.dynamic import COMMON_PROPS, component_type_info
+
+        if component_type is not None:
+            try:
+                info = component_type_info(component_type)
+            except ValueError as e:
+                return {"ok": False, "error": str(e)}
+            return {**info, "display_only": component_type in _DISPLAY_ONLY}
+        types = _component_types()
+        return {"types": types, "display_only": sorted(_DISPLAY_ONLY),
+                "common_props": {t: component_type_info(t)["common_props"]
+                                 for t in types if t in COMMON_PROPS}}
 
     @mcp_enabled(name="describe_app", expose_docstring=True)
     @_structured_errors
