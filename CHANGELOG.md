@@ -1,6 +1,6 @@
-# Release 0.7.31
+# Release 0.7.32
 
-## Unreleased
+## 0.7.32 (2026-12-06)
 
 ### Added
 - **`list_component_types` says how to use each type, not just its name**
