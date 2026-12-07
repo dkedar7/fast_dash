@@ -1,5 +1,21 @@
 # Release 0.7.32
 
+## Unreleased
+
+### Fixed
+- **A callback that returns the wrong number of values is an error, not
+  silent data loss** (#417). Returned values were paired with outputs by
+  `zip`, so extra values were dropped and missing ones left outputs empty,
+  with `ok: true` over MCP and nothing in the UI. Now a Run shows an error
+  notification, and `invoke` returns `ok: false` with an error naming both
+  counts. This applies to single-function, tabbed (multi-function) and
+  `steps=` apps, plus chat `run_app`. `DynamicDash` still pads and trims, as
+  before. An unannotated callback whose last line is `return a, b` gets a
+  `UserWarning` when the app is built, pointing to `-> (T1, T2)`. A returned
+  list is still one value.
+  **This can break code:** an app that relied on extra values being dropped
+  now errors on each run. Return exactly one value per output.
+
 ## 0.7.32 (2026-12-06)
 
 ### Added

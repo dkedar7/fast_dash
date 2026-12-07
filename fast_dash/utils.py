@@ -1176,6 +1176,54 @@ def _transform_outputs(output_states, tags, outputs_with_ids, counter):
     ]
 
 
+def _check_return_arity(values, n_outputs, name="callback"):
+    """Fail loudly when a callback returns the wrong number of values (#417).
+
+    ``values`` is the result already split the way the app splits it (a tuple
+    fans out to one value per output). A mismatch used to be truncated by
+    ``zip``: surplus values vanished and missing ones left declared outputs
+    unpopulated, with no error in the UI or over MCP.
+    """
+    n = len(values)
+    if n == n_outputs:
+        return
+    if n_outputs == 1:
+        raise ValueError(
+            f"`{name}` returned a tuple of {n} values, but the app has 1 output. "
+            f"To show each value in its own output, annotate the return type, "
+            f"e.g. `-> (str, int)`. To show the tuple as one value, return a list."
+        )
+    raise ValueError(
+        f"`{name}` returned {n} value(s), but the app has {n_outputs} outputs. "
+        f"Return exactly {n_outputs} values as a tuple, or change the return "
+        f"annotation (or outputs=) to match."
+    )
+
+
+def _warn_unannotated_tuple_return(fn, n_outputs):
+    """Warn at construction when an unannotated callback returns a tuple (#417).
+
+    Without a return annotation Fast Dash builds one output, so
+    ``return a, b`` would fail on every run. Only fires when the function's
+    last ``return`` is a literal tuple, so ``return result`` never warns.
+    """
+    if n_outputs != 1:
+        return
+    if inspect.signature(fn).return_annotation is not inspect.Signature.empty:
+        return
+    names = _infer_variable_names(fn)
+    if names and len(names) > 1:
+        name = getattr(fn, "__name__", "callback")
+        warnings.warn(
+            f"`{name}` returns {len(names)} values but has no return annotation, "
+            f"so Fast Dash built 1 output and every run will fail. Annotate the "
+            f"return type, e.g. `-> (str, int)`, or pass outputs= with "
+            f"{len(names)} components.",
+            UserWarning,
+            stacklevel=4,
+        )
+
+
 def _coerce_enum(value, component):
     """Map a Select's option string back to the Enum member (issue #181).
 

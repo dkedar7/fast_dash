@@ -40,6 +40,8 @@ from .utils import (
     _make_output_groups,
     _transform_inputs,
     _transform_outputs,
+    _check_return_arity,
+    _warn_unannotated_tuple_return,
     theme_mapper,
     _infer_variable_names,
     _parse_docstring_as_markdown,
@@ -963,6 +965,8 @@ class FastDash(ChatAppMixin):
             None if inputs is None else self.inputs,
             None if outputs is None else self.outputs,
         )
+        if outputs is None:
+            _warn_unannotated_tuple_return(callback_fn, len(self.outputs))
         self.update_live = (
             True
             if (isinstance(self.inputs, list) and len(self.inputs) == 0)
@@ -1038,6 +1042,7 @@ class FastDash(ChatAppMixin):
             fn_output_labels = _infer_variable_names(fn, upper_case=True)
             fn_inputs = _infer_input_components(fn)
             fn_outputs = _infer_output_components(fn, None, fn_output_labels)
+            _warn_unannotated_tuple_return(fn, len(fn_outputs))
 
             fn_update_live = (
                 True if (isinstance(fn_inputs, list) and len(fn_inputs) == 0)
@@ -1137,6 +1142,7 @@ class FastDash(ChatAppMixin):
             step_title = re.sub("[^0-9a-zA-Z]+", " ", fn.__name__).title()
             fn_output_labels = [step_title + " Output"]
             fn_outputs = _infer_output_components(fn, None, fn_output_labels)
+            _warn_unannotated_tuple_return(fn, len(fn_outputs))
 
             inputs_with_ids = _assign_ids_to_inputs(fn_inputs, user_fn, prefix=prefix)
             outputs_with_ids = _assign_ids_to_outputs(fn_outputs, fn, prefix=prefix)
@@ -1463,6 +1469,9 @@ class FastDash(ChatAppMixin):
             # 3) Execute and cache the result
             try:
                 result = _drain_generator(fn(**kwargs))
+                _check_return_arity(
+                    list(result) if isinstance(result, tuple) else [result],
+                    len(sd["outputs_with_ids"]), getattr(fn, "__name__", "callback"))
             except Exception as e:
                 traceback.print_exc()
                 notification = _get_error_notification_component(str(e))
@@ -2309,6 +2318,9 @@ class FastDash(ChatAppMixin):
 
                         else:
                             self.output_state = [output_state]
+                        _check_return_arity(
+                            self.output_state, len(self.outputs_with_ids),
+                            getattr(self.callback_fn, "__name__", "callback"))
 
                         # Transform outputs to fit in the desired components
                         self.output_state = _transform_outputs(
@@ -2663,6 +2675,9 @@ class FastDash(ChatAppMixin):
                         _fd["output_state"] = list(output_state)
                     else:
                         _fd["output_state"] = [output_state]
+                    _check_return_arity(
+                        _fd["output_state"], len(_fd["outputs_with_ids"]),
+                        getattr(_fd["fn"], "__name__", "callback"))
 
                     _fd["output_state"] = _transform_outputs(
                         _fd["output_state"], _fd["output_tags"],

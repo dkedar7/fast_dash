@@ -174,6 +174,11 @@ Outputs (return type → UI component):
 | Tuple of types | Multiple outputs (one component each) |
 | Any Fast Dash component (`Graph`, `Image`, ...) | Used directly |
 
+A callback must return exactly one value per output. `return a, b` needs a
+two-output annotation such as `-> (str, int)`; without one Fast Dash builds a
+single output, warns when the app is built, and reports an error on each run
+instead of dropping the second value.
+
 ```python
 from fast_dash import fastdash, Graph
 

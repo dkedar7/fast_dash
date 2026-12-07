@@ -2127,6 +2127,16 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         # (a list is one value), DynamicDash fans out a list too (#237).
         split = isinstance(result, tuple) or (_is_dynamic(fd) and isinstance(result, list))
         result_list = list(result) if split else [result]
+        n_out = len(_enumerate_outputs(fd))
+        if not _is_dynamic(fd) and n_out and len(result_list) != n_out:
+            from fast_dash.utils import _check_return_arity
+            try:
+                _check_return_arity(result_list, n_out,
+                                    getattr(fd.callback_fn, "__name__", "callback"))
+            except ValueError as e:
+                state.add_notice("The agent's run failed (ValueError)")
+                return {"ok": False, "error": f"ValueError: {e}",
+                        "kwargs_summary": _kwargs_summary()}
         # A callback that derives its output from a PasswordInput would otherwise
         # hand the credential back in the clear -- the output axis of the #151
         # leak. The live browser still receives the real value; only what goes
