@@ -1,6 +1,6 @@
-# Release 0.7.32
+# Release 0.7.33
 
-## Unreleased
+## 0.7.33 (2026-12-07)
 
 ### Fixed
 - **A callback that returns the wrong number of values is an error, not
