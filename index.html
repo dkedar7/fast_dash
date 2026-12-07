@@ -1136,6 +1136,10 @@ run it, set individual outputs, rearrange the layout, run Python — come from
 </tr>
 </tbody>
 </table>
+<p>A callback must return exactly one value per output. <code>return a, b</code> needs a
+two-output annotation such as <code>-&gt; (str, int)</code>; without one Fast Dash builds a
+single output, warns when the app is built, and reports an error on each run
+instead of dropping the second value.</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">fast_dash</span><span class="w"> </span><span class="kn">import</span> <span class="n">fastdash</span><span class="p">,</span> <span class="n">Graph</span>
 
 <span class="nd">@fastdash</span>
