@@ -343,6 +343,9 @@ class ChatAppMixin:
             self.state_counter += 1
             result = self.callback_fn(*inputs)
             result = list(result) if isinstance(result, tuple) else [result]
+            from .utils import _check_return_arity
+            _check_return_arity(result, len(self.outputs_with_ids),
+                                getattr(self.callback_fn, "__name__", "callback"))
             outputs = _transform_outputs(result, self.output_tags,
                                          self.outputs_with_ids, self.state_counter)
             # Mirror a manual Run's server-side effect, so describe_app (over MCP)
