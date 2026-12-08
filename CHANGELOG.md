@@ -1,6 +1,6 @@
-# Release 0.7.33
+# Release 0.7.34
 
-## Unreleased
+## 0.7.34 (2026-12-08)
 
 ### Added
 - **An agent can stop a running `invoke`** (#420). A callback that `yield`s
