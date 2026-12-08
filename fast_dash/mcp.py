@@ -235,6 +235,83 @@ def _progress_token(data):
 _STREAM_DONE = object()
 
 
+# --- Cancelling an in-flight invoke (#420) -------------------------------- #
+# Set while an ``invoke`` runs: a threading.Event the run checks at each yield.
+# It is set by the client's ``notifications/cancelled`` or by the progress
+# stream noticing the client went away.
+_CANCEL = contextvars.ContextVar("fastdash_mcp_cancel", default=None)
+# JSON-RPC request id -> the Events of the runs started under it. Dash keeps
+# one MCP session for every client, so the id is all a cancel can name.
+_INFLIGHT: dict = {}
+_INFLIGHT_LOCK = __import__("threading").Lock()
+_CANCELLED = object()
+
+
+def _invoke_request_id(data):
+    """The JSON-RPC id of a ``tools/call`` for ``invoke``, else None."""
+    if not isinstance(data, dict) or data.get("method") != "tools/call":
+        return None
+    params = data.get("params") or {}
+    if not isinstance(params, dict) or params.get("name") != "invoke":
+        return None
+    rid = data.get("id")
+    if isinstance(rid, bool) or not isinstance(rid, (str, int)):
+        return None
+    return rid
+
+
+def _register_run(rid):
+    import threading
+
+    event = threading.Event()
+    with _INFLIGHT_LOCK:
+        _INFLIGHT.setdefault(rid, []).append(event)
+    return event
+
+
+def _unregister_run(rid, event):
+    with _INFLIGHT_LOCK:
+        events = _INFLIGHT.get(rid) or []
+        if event in events:
+            events.remove(event)
+        if not events:
+            _INFLIGHT.pop(rid, None)
+
+
+def _handle_cancel_notification(data):
+    """Flag the run a ``notifications/cancelled`` names. True if it was one.
+
+    Two runs in flight under the same id (two agents counting from 1) can't
+    be told apart, so neither is stopped: cancelling the wrong agent's run
+    would be worse than finishing both.
+    """
+    if not isinstance(data, dict) or data.get("method") != "notifications/cancelled":
+        return False
+    rid = (data.get("params") or {}).get("requestId")
+    if isinstance(rid, bool) or not isinstance(rid, (str, int)):
+        return True
+    with _INFLIGHT_LOCK:
+        events = list(_INFLIGHT.get(rid) or [])
+    if len(events) == 1:
+        events[0].set()
+    return True
+
+
+def _drain_cancellable(gen, push, cancel):
+    """``_drain_generator`` that stops at a yield once ``cancel`` is set."""
+    last = None
+    if cancel.is_set():
+        gen.close()
+        return _CANCELLED
+    for last in gen:
+        if push is not None:
+            push(last)
+        if cancel.is_set():
+            gen.close()           # runs the callback's finally / with blocks
+            return _CANCELLED
+    return last
+
+
 def _start_progress_run(data, token):
     """Run the ``invoke`` call in a worker thread; return the event queue.
 
@@ -250,6 +327,9 @@ def _start_progress_run(data, token):
 
     events = queue.Queue()
     count = itertools.count(1)
+    rid = _invoke_request_id(data)
+    cancel = _register_run(rid) if rid is not None else None
+    events.cancel = cancel
 
     def hook(message):
         events.put({"jsonrpc": "2.0", "method": "notifications/progress",
@@ -258,11 +338,15 @@ def _start_progress_run(data, token):
 
     def work():
         _PROGRESS.set(hook)
+        _CANCEL.set(cancel)
         try:
             response = _server._process_mcp_message(data)
         except Exception as e:  # noqa: BLE001 - always answer the call
             response = {"jsonrpc": "2.0", "id": data.get("id"),
                         "error": {"code": -32603, "message": f"{type(e).__name__}: {e}"}}
+        finally:
+            if cancel is not None:
+                _unregister_run(rid, cancel)
         events.put((_STREAM_DONE, response))
 
     ctx = contextvars.copy_context()
@@ -296,24 +380,39 @@ def _install_flask_progress_stream(fd, mcp_path):
     url = (fd.app.config.routes_pathname_prefix + mcp_path.strip("/")).rstrip("/")
 
     def progress_stream():
-        from flask import Response, request
+        from flask import Response, g, request
 
         if request.method != "POST" or request.path.rstrip("/") != url:
             return None
         data = request.get_json(silent=True)
+        if _handle_cancel_notification(data):
+            return None                   # Dash still answers it (202)
         token = _wants_progress(request.headers.get("Accept"), data)
         if token is None:
+            rid = _invoke_request_id(data)
+            if rid is not None:
+                # A plain invoke runs in this request: let a cancel reach it.
+                event = _register_run(rid)
+                _CANCEL.set(event)
+                g.fastdash_cancel = (rid, event)
             return None
         _warn_on_remote_client()
         events = _start_progress_run(data, token)
 
         def body():
-            while True:
-                item = events.get()
-                if isinstance(item, tuple) and item[0] is _STREAM_DONE:
-                    yield _sse(item[1])
-                    return
-                yield _sse(item)
+            done = False
+            try:
+                while True:
+                    item = events.get()
+                    if isinstance(item, tuple) and item[0] is _STREAM_DONE:
+                        done = True
+                        yield _sse(item[1])
+                        return
+                    yield _sse(item)
+            finally:
+                # The client went away mid-run: stop at the next yield (#420).
+                if not done and events.cancel is not None:
+                    events.cancel.set()
 
         resp = Response(body(), mimetype="text/event-stream")
         resp.headers["Cache-Control"] = "no-cache, no-transform"
@@ -322,7 +421,16 @@ def _install_flask_progress_stream(fd, mcp_path):
             resp.headers["Mcp-Session-Id"] = session
         return resp
 
+    def release_run(_exc=None):
+        from flask import g
+
+        entry = g.pop("fastdash_cancel", None)
+        if entry is not None:
+            _unregister_run(*entry)
+            _CANCEL.set(None)         # a reused thread must not inherit it
+
     server.before_request(progress_stream)
+    server.teardown_request(release_run)
 
 
 AGENT_ACTIVITY_MODES = (None, "notify")
@@ -2112,7 +2220,11 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
                         progress(_progress_message(fd, frame, frame_secrets))
                     except Exception:  # noqa: BLE001 - progress never breaks a run
                         pass
-            result = _drain_generator(result, push=push)  # #207
+            cancel = _CANCEL.get()
+            if cancel is not None and inspect.isgenerator(result):
+                result = _drain_cancellable(result, push, cancel)  # #420
+            else:
+                result = _drain_generator(result, push=push)  # #207
         except Exception as e:
             # Only the exception type: its text can carry an input value.
             state.add_notice(f"The agent's run failed ({type(e).__name__})")
@@ -2122,6 +2234,12 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
                 "kwargs_summary": _kwargs_summary(),
             }
         dt_ms = round((time.time() - t0) * 1000, 1)
+        if result is _CANCELLED:
+            # Stopped at a yield: the agent cancelled or went away (#420).
+            state.add_notice("The agent cancelled the run")
+            return {"ok": False, "cancelled": True, "duration_ms": dt_ms,
+                    "error": "cancelled: the client cancelled the call or "
+                             "disconnected, so the run stopped at its next yield"}
 
         # Split exactly as this app's UI does: a static app fans out a tuple only
         # (a list is one value), DynamicDash fans out a list too (#237).
@@ -2583,7 +2701,10 @@ def _install_asgi_mcp_request_context(server, mcp_path: str, progress: bool = Fa
                 except Exception:
                     request.state.json_body = None
                 token = set_current_request(request)
+                run = None
                 try:
+                    if progress:
+                        _handle_cancel_notification(request.state.json_body)
                     stream_token = (
                         _wants_progress(request.headers.get("accept"),
                                         request.state.json_body)
@@ -2594,12 +2715,20 @@ def _install_asgi_mcp_request_context(server, mcp_path: str, progress: bool = Fa
                         await _asgi_progress_stream(
                             request, stream_token, scope, receive, send)
                         return
+                    rid = (_invoke_request_id(request.state.json_body)
+                           if progress else None)
+                    if rid is not None:
+                        # A plain invoke: let a cancel reach it (#420).
+                        run = (rid, _register_run(rid))
+                        _CANCEL.set(run[1])
                     # Replay the body we just read. Dash 4.5 reads it again in
                     # its own middleware (it now treats /mcp as a Dash route);
                     # handing it the drained stream left that read waiting
                     # forever, so every POST /mcp hung (#313).
                     await self.app(scope, _replay(body, receive), send)
                 finally:
+                    if run is not None:
+                        _unregister_run(*run)
                     reset_current_request(token)
             else:
                 await self.app(scope, receive, send)
@@ -2617,12 +2746,19 @@ async def _asgi_progress_stream(request, token, scope, receive, send):
     events = _start_progress_run(request.state.json_body, token)
 
     async def body():
-        while True:
-            item = await asyncio.to_thread(events.get)
-            if isinstance(item, tuple) and item[0] is _STREAM_DONE:
-                yield _sse(item[1])
-                return
-            yield _sse(item)
+        done = False
+        try:
+            while True:
+                item = await asyncio.to_thread(events.get)
+                if isinstance(item, tuple) and item[0] is _STREAM_DONE:
+                    done = True
+                    yield _sse(item[1])
+                    return
+                yield _sse(item)
+        finally:
+            # The client went away mid-run: stop at the next yield (#420).
+            if not done and events.cancel is not None:
+                events.cancel.set()
 
     headers = {"Cache-Control": "no-cache, no-transform"}
     session = request.headers.get("mcp-session-id")
@@ -2867,6 +3003,10 @@ class MCPTestClient(_ToolClient):
         return start["status"], content_type, data
 
 
+class _RequestTimeout(Exception):
+    """A POST to /mcp hit the client's timeout."""
+
+
 class MCPClient(_ToolClient):
     """Drive a running app's MCP tools from Python, synchronously (#354).
 
@@ -2940,12 +3080,36 @@ class MCPClient(_ToolClient):
             status, rheaders, data = e.code, e.headers, e.read()
         except (urllib.error.URLError, OSError) as e:
             reason = getattr(e, "reason", e)
+            if isinstance(reason, TimeoutError) and body is not None:
+                raise _RequestTimeout() from None
             raise MCPError(f"could not reach {self.url}: {reason}. Is the app running?") from None
         session = rheaders.get("Mcp-Session-Id") if rheaders is not None else None
         if session:
             self._session_id = session
         content_type = (rheaders.get("Content-Type") if rheaders is not None else "") or ""
         return status, content_type, data
+
+    def _rpc(self, method, params=None, on_progress=None):
+        try:
+            return super()._rpc(method, params, on_progress)
+        except _RequestTimeout:
+            request_id = self._next_id
+        # Tell the server, so a yield-ing invoke stops instead of running on
+        # for nobody (#420).
+        cancel = json.dumps({
+            "jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": request_id,
+                       "reason": f"client timeout after {self.timeout}s"},
+        }).encode()
+        try:
+            self._request("POST", cancel)
+        except (MCPError, _RequestTimeout):
+            pass
+        raise MCPError(
+            f"{self.url} did not answer within {self.timeout}s; asked the server "
+            "to cancel the call. A yield-ing callback stops at its next yield; "
+            "pass a larger timeout= for long runs."
+        )
 
     def _post(self, body, on_line=None):
         status, content_type, data = self._request("POST", body, on_line)
