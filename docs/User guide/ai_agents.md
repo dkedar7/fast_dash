@@ -355,6 +355,24 @@ than 2,000 characters keeps its last 2,000. A `PasswordInput` value is masked,
 as in every other result. Without a `progressToken`, `invoke` answers exactly
 as before.
 
+### Stop a long run
+
+A callback that `yield`s stops at its next `yield` when the agent gives up on
+the run. This happens when the agent sends MCP `notifications/cancelled` for the
+`invoke` call, or when the client disconnects while progress is streaming.
+Generator cleanup runs (`finally` and `with` blocks), the browser shows "The
+agent cancelled the run", and the call answers
+`{"ok": False, "cancelled": True, ...}`. `connect(..., timeout=)` sends that
+cancel itself when a call times out. A callback that doesn't `yield` can't be
+interrupted and runs to the end. To make a long job stoppable, `yield` between
+its steps.
+
+Without progress, Fast Dash can't tell that a client has disconnected, so only
+an explicit cancel stops that run. Dash keeps one MCP session for every client,
+so a cancel names the run by its JSON-RPC request id. If two runs in flight
+share that id, the cancel is ignored rather than risk stopping the other
+agent's run.
+
 ## Drive it from Python
 
 `fast_dash.connect()` drives a running app from a script, a notebook or another
@@ -391,7 +409,8 @@ not an error; it comes back as `{"ok": False, "errors": {...}}`, as it does for
 an agent. A root URL gets `/mcp` added. `headers={...}` goes with every request,
 for example an `Authorization` header for a proxy in front of the app, and
 `timeout=` (default 30 seconds) caps each call, or with `on_progress` the wait
-between frames.
+between frames. On a timeout, the client asks the server to cancel the call
+(see [Stop a long run](#stop-a-long-run)) and raises `MCPError`.
 
 For async code, or to see the raw protocol, use the official
 [`mcp`](https://pypi.org/project/mcp/) client SDK (`pip install mcp`) and its

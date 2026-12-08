@@ -1,5 +1,19 @@
 # Release 0.7.33
 
+## Unreleased
+
+### Added
+- **An agent can stop a running `invoke`** (#420). A callback that `yield`s
+  stops at its next `yield` when the client sends MCP
+  `notifications/cancelled` for the call, or disconnects while progress is
+  streaming (#371). Generator cleanup runs, the UI shows "The agent cancelled
+  the run", and the call answers `{"ok": false, "cancelled": true}`. Before,
+  the callback ran to the end with no one left to receive the result.
+  `connect(..., timeout=)` now sends that cancel when a call times out and
+  raises `MCPError` saying so; before, the server kept running. Callbacks that
+  don't `yield` still run to completion. Works on Flask and on
+  `backend="fastapi"`.
+
 ## 0.7.33 (2026-12-07)
 
 ### Fixed
