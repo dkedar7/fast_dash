@@ -455,6 +455,13 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#stop-a-long-run" class="md-nav__link">
+    Stop a long run
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -808,6 +815,13 @@
           <li class="md-nav__item">
   <a href="#watch-a-long-run" class="md-nav__link">
     Watch a long run
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#stop-a-long-run" class="md-nav__link">
+    Stop a long run
   </a>
   
 </li>
@@ -1201,6 +1215,21 @@ by output id, a table or figure is its compact summary, and anything longer
 than 2,000 characters keeps its last 2,000. A <code>PasswordInput</code> value is masked,
 as in every other result. Without a <code>progressToken</code>, <code>invoke</code> answers exactly
 as before.</p>
+<h3 id="stop-a-long-run">Stop a long run</h3>
+<p>A callback that <code>yield</code>s stops at its next <code>yield</code> when the agent gives up on
+the run. This happens when the agent sends MCP <code>notifications/cancelled</code> for the
+<code>invoke</code> call, or when the client disconnects while progress is streaming.
+Generator cleanup runs (<code>finally</code> and <code>with</code> blocks), the browser shows "The
+agent cancelled the run", and the call answers
+<code>{"ok": False, "cancelled": True, ...}</code>. <code>connect(..., timeout=)</code> sends that
+cancel itself when a call times out. A callback that doesn't <code>yield</code> can't be
+interrupted and runs to the end. To make a long job stoppable, <code>yield</code> between
+its steps.</p>
+<p>Without progress, Fast Dash can't tell that a client has disconnected, so only
+an explicit cancel stops that run. Dash keeps one MCP session for every client,
+so a cancel names the run by its JSON-RPC request id. If two runs in flight
+share that id, the cancel is ignored rather than risk stopping the other
+agent's run.</p>
 <h2 id="drive-it-from-python">Drive it from Python</h2>
 <p><code>fast_dash.connect()</code> drives a running app from a script, a notebook or another
 service. Its methods are the app's tools, it blocks until each answers, and it
@@ -1232,7 +1261,8 @@ not an error; it comes back as <code>{"ok": False, "errors": {...}}</code>, as i
 an agent. A root URL gets <code>/mcp</code> added. <code>headers={...}</code> goes with every request,
 for example an <code>Authorization</code> header for a proxy in front of the app, and
 <code>timeout=</code> (default 30 seconds) caps each call, or with <code>on_progress</code> the wait
-between frames.</p>
+between frames. On a timeout, the client asks the server to cancel the call
+(see <a href="#stop-a-long-run">Stop a long run</a>) and raises <code>MCPError</code>.</p>
 <p>For async code, or to see the raw protocol, use the official
 <a href="https://pypi.org/project/mcp/"><code>mcp</code></a> client SDK (<code>pip install mcp</code>) and its
 streamable-HTTP client against the same URL.</p>
