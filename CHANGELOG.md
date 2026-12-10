@@ -1,6 +1,6 @@
-# Release 0.7.34
+# Release 0.7.35
 
-## Unreleased
+## 0.7.35 (2026-12-10)
 
 ### Fixed
 - **A chat app's headless `invoke` uses the setting values `describe_app`
