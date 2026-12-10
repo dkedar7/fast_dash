@@ -231,7 +231,7 @@ use that to build a valid `invoke` call:
   "doc": "Plot a bar chart with n bars in the chosen color.",
   "inputs": [
     {"id": "n",     "tag": "NumberInput", "type": "integer", "default": 6,        "options": null, "current_value": 6,         "secret": false, "required": false},
-    {"id": "color", "tag": "ColorInput", "type": "string",  "default": "#1c7ed6", "options": null, "current_value": "#1c7ed6", "secret": false, "required": false}
+    {"id": "color", "tag": "ColorInput", "type": "string",  "default": "#1c7ed6", "options": null, "current_value": "#1c7ed6", "secret": false, "required": false, "props": {"format": "#rrggbb"}}
   ],
   "outputs": [
     {"id": "output_bars", "tag": "Graph", "type": "object", "label": "BARS"}
@@ -274,7 +274,9 @@ A value outside a dropdown's `options`, outside a Slider's `min`/`max`, or of th
 wrong type (a string for a number, a string for a switch) is rejected with an
 error naming the constraint. An upload takes what the browser sends, a
 `data:<mime>;base64,...` URI, and an `UploadImage` only one that decodes to an
-image. `invoke` and `set_inputs` are atomic: one bad value rejects the
+image. A `ColorInput` takes a color: hex (`#1c7ed6`), `rgb()`/`rgba()`,
+`hsl()`/`hsla()` or a CSS color name. The widget resets anything else, so
+`"not-a-color"` is rejected. `invoke` and `set_inputs` are atomic: one bad value rejects the
 whole call without changing anything. `set_inputs` then returns
 `{"ok": false, "applied": {}, "errors": {...}}`, with each rejected key in
 `errors`. The same holds for a form an agent builds

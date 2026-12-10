@@ -1,5 +1,22 @@
 # Release 0.7.34
 
+## Unreleased
+
+### Fixed
+- **A chat app's headless `invoke` uses the setting values `describe_app`
+  reports** (#424). A sidebar setting the agent left out reached the callback
+  as its raw annotation default. A `str = ["a", "b"]` dropdown passed the
+  whole list and a `range(0, 10)` slider passed the `range`, while the
+  browser and `describe_app` used `"a"` and `0`. Omitted settings now take
+  the same resolved value the sidebar sends.
+- **A `ColorInput` rejects a string that isn't a color** (#423).
+  `set_input("color", "not-a-color")` returned `ok: true`, and `invoke` then
+  failed inside the callback with Plotly's raw `ValueError`. The widget resets
+  such a value on blur, so the UI could never send it. Now `set_input`,
+  `set_inputs` and `invoke` reject it with a contract error. Hex,
+  `rgb()`/`rgba()`, `hsl()`/`hsla()` and CSS color names pass. The contract
+  now carries `props.format: "#rrggbb"`, as date inputs carry theirs.
+
 ## 0.7.34 (2026-12-08)
 
 ### Added
