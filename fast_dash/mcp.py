@@ -1191,6 +1191,9 @@ def _type_error(entry, value):
             return f"expected a date as YYYY-MM-DD (no time), got {value!r}"     # #288
         if tag == "DateTimeInput" and value and not _is_iso_datetime(value):
             return f"expected a date and time as YYYY-MM-DD HH:mm:ss, got {value!r}"
+        if tag == "ColorInput" and value and not _is_color(value):
+            return (f"expected a color such as '#1c7ed6' (hex, rgb(), hsl() or "
+                    f"a CSS color name), got {value!r}")                         # #423
         if tag in ("Upload", "UploadImage") and value:
             return _upload_error(tag, value)                                      # #326
     elif jtype == "array":
@@ -1207,7 +1210,32 @@ def _type_error(entry, value):
 _STRING_WIDGETS = {"Text", "TextInput", "TextArea", "ColorInput", "PasswordInput",
                    "DateInput", "DateTimeInput", "Upload", "UploadImage"}
 
-_DATE_FORMATS = {"DateInput": "YYYY-MM-DD", "DateTimeInput": "YYYY-MM-DD HH:mm:ss"}
+# The value shape a widget emits, reported as ``props.format`` so an agent can
+# build a valid value (#288). A ColorInput emits hex by default (#423).
+_DATE_FORMATS = {"DateInput": "YYYY-MM-DD", "DateTimeInput": "YYYY-MM-DD HH:mm:ss",
+                 "ColorInput": "#rrggbb"}
+
+_HEX_COLOR = __import__("re").compile(
+    r"#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")
+_FUNC_COLOR = __import__("re").compile(
+    r"(?:rgba?|hsla?)\(\s*[-+0-9.%deg\s,/]+\)", __import__("re").IGNORECASE)
+
+
+def _is_color(value):
+    """True for a color string the widget or Plotly accepts (#423).
+
+    The ColorInput resets anything else on blur, so a non-color is a value the
+    UI can never send. Hex, rgb()/rgba()/hsl()/hsla() and the CSS color names
+    pass; a ColorInput set to another format still emits one of these.
+    """
+    text = value.strip()
+    if _HEX_COLOR.fullmatch(text) or _FUNC_COLOR.fullmatch(text):
+        return True
+    try:
+        from _plotly_utils.basevalidators import ColorValidator
+        return text.lower() in ColorValidator.named_colors
+    except Exception:                 # noqa: BLE001 - no name list: hex/func only
+        return False
 
 
 def _upload_error(tag, value):
@@ -1918,6 +1946,16 @@ def _register_chat_mcp_tools(fd, mcp_enabled) -> None:
                 errors[name] = bad
         if errors:
             return {"ok": False, "error": "invalid setting value(s)", "errors": errors}
+        # A setting the agent leaves out takes the value describe_app reports
+        # and the sidebar sends, not the raw annotation default: a
+        # `str = ["a", "b"]` dropdown starts on "a", not the list (#424).
+        filled = dict(settings)
+        for name, cid in ids.items():
+            if name not in filled:
+                if cid in snapshot:
+                    filled[name] = snapshot[cid]
+                elif name in snapshot:
+                    filled[name] = snapshot[name]
 
         frames = []
 
@@ -1928,7 +1966,7 @@ def _register_chat_mcp_tools(fd, mcp_enabled) -> None:
         try:
             result = run_turn(
                 fd.callback_fn, query.strip(),
-                history=history, settings=settings, emit=_emit,
+                history=history, settings=filled, emit=_emit,
                 friendly_error=lambda m: m, thread_id=_MCP_CHAT_SID,
             )
         except Exception as e:                     # defensive: never crash /mcp
