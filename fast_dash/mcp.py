@@ -50,11 +50,13 @@ Limitations
 * **Single app per process.** Tool registration uses Dash's global
   ``mcp_enabled`` registry keyed by tool name, so two MCP-enabled fast_dash
   apps in one process would collide.
-* **No auth on the MCP route.** It shares the web app's host/port; bind to
-  loopback in development. ``run()`` warns when it binds a non-loopback host,
-  and the route itself warns, once, the first time a request reaches it from a
-  non-loopback address, which also covers ``gunicorn``/``uvicorn app:server``
-  deploys that never call ``run()`` (#363).
+* **No auth on the MCP route by default.** It shares the web app's host/port;
+  bind to loopback in development. ``run()`` warns when it binds a non-loopback
+  host, and the route itself warns, once, the first time a request reaches it
+  from a non-loopback address, which also covers ``gunicorn``/``uvicorn
+  app:server`` deploys that never call ``run()`` (#363). ``mcp_auth=`` (or the
+  ``FASTDASH_MCP_TOKEN`` env var) makes the route require a bearer token, which
+  also silences both warnings (#427).
 * Multi-function and steps modes skip the MCP surface.
 """
 
@@ -66,6 +68,7 @@ import collections
 import contextvars
 import datetime
 import functools
+import hmac
 import inspect
 import ipaddress
 import json
@@ -87,6 +90,131 @@ _mcp_owner = None
 
 # Addresses that keep the (unauthenticated) /mcp route on this machine.
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+
+# The env var ``mcp_auth=None`` reads its bearer token from (#427). Keeping the
+# token in the environment keeps it out of source and logs.
+MCP_TOKEN_ENV = "FASTDASH_MCP_TOKEN"
+
+
+def check_mcp_auth(value):
+    """Validate the ``mcp_auth=`` argument and return its normal form (#427).
+
+    * ``None`` -- the token in ``$FASTDASH_MCP_TOKEN`` if that is set, else no
+      auth (today's behavior).
+    * ``False`` -- no auth, even if ``$FASTDASH_MCP_TOKEN`` is set.
+    * a string, or a list of strings -- the bearer token(s) to accept.
+    * a callable ``check(request) -> bool`` -- a custom check. It gets the
+      backend's request object (Flask's ``request``, or a Starlette ``Request``
+      on ``backend="fastapi"``); an exception counts as a refusal.
+
+    Returns ``None`` (no auth), a tuple of tokens, or the callable.
+    """
+    if value is False:
+        return None
+    if value is None:
+        token = os.getenv(MCP_TOKEN_ENV, "").strip()
+        return (token,) if token else None
+    if callable(value):
+        return value
+    if isinstance(value, str):
+        tokens = (value,)
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        tokens = tuple(value)
+    else:
+        raise ValueError(
+            "mcp_auth must be a bearer token string, a list of tokens, a "
+            "callable check(request) -> bool, None (read $%s) or False (no "
+            "auth), got %r." % (MCP_TOKEN_ENV, type(value).__name__)
+        )
+    if not tokens or any(not isinstance(t, str) or not t.strip() for t in tokens):
+        raise ValueError(
+            "mcp_auth tokens must be non-empty strings; an empty token would "
+            "let a request with an empty 'Authorization: Bearer' header in."
+        )
+    return tuple(t.strip() for t in tokens)
+
+
+def _bearer_ok(header, tokens) -> bool:
+    """True when ``header`` is ``Bearer <one of tokens>``. Constant-time."""
+    scheme, _, cred = (header or "").strip().partition(" ")
+    cred = cred.strip()
+    if scheme.lower() != "bearer" or not cred:
+        return False
+    given = cred.encode("utf-8")
+    ok = False
+    for token in tokens:
+        # Compare against every token so timing doesn't reveal which matched.
+        ok |= hmac.compare_digest(given, token.encode("utf-8"))
+    return ok
+
+
+def _auth_allows(auth, request, header) -> bool:
+    """Whether a request to /mcp passes ``auth`` (from check_mcp_auth)."""
+    if auth is None:
+        return True
+    if callable(auth):
+        try:
+            return bool(auth(request))
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            warnings.warn(
+                "mcp_auth check raised %s: %s; the request was refused."
+                % (type(exc).__name__, exc),
+                stacklevel=2,
+            )
+            return False
+    return _bearer_ok(header, auth)
+
+
+def _unauthorized_body(auth) -> bytes:
+    """The JSON-RPC error a refused /mcp request gets, with its 401."""
+    message = (
+        "Unauthorized: this /mcp endpoint needs an 'Authorization: Bearer "
+        "<token>' header with the app's mcp_auth token."
+        if not callable(auth) else
+        "Unauthorized: this /mcp endpoint's mcp_auth check refused the request."
+    )
+    return json.dumps({
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {"code": -32001, "message": message},
+    }).encode("utf-8")
+
+
+_WWW_AUTHENTICATE = 'Bearer realm="mcp"'
+
+
+def _install_flask_mcp_auth(fd, mcp_path) -> None:
+    """Refuse an unauthenticated /mcp request with 401 before Dash sees it (#427).
+
+    Registered before every other /mcp hook, so no tool -- and no progress
+    stream -- runs for a request that fails the check. No-op without auth.
+    """
+    auth = getattr(fd, "_mcp_auth", None)
+    if auth is None:
+        return
+    server = getattr(fd.app, "server", None)
+    if server is None or not hasattr(server, "before_request"):
+        raise RuntimeError(
+            "mcp_auth is set but this server has no request hook to enforce it "
+            "on; refusing to serve /mcp unauthenticated."
+        )
+    url = (fd.app.config.routes_pathname_prefix + mcp_path.strip("/")).rstrip("/")
+    body = _unauthorized_body(auth)
+
+    def require_auth():
+        from flask import Response, request
+
+        if request.method == "OPTIONS" or request.path.rstrip("/") != url:
+            return None
+        if _auth_allows(auth, request, request.headers.get("Authorization")):
+            return None
+        return Response(body, status=401, mimetype="application/json",
+                        headers={"WWW-Authenticate": _WWW_AUTHENTICATE})
+
+    # Flask runs before_request hooks in order and stops at the first response,
+    # so this must be the first /mcp hook. Put it at the front to be sure.
+    funcs = server.before_request_funcs.setdefault(None, [])
+    funcs.insert(0, require_auth)
 
 
 def effective_bind_host(run_kwargs: dict | None) -> str:
@@ -113,6 +241,8 @@ def warn_if_exposed(run_kwargs: dict | None, *, stacklevel: int = 3) -> None:
     if host in LOOPBACK_HOSTS:
         return
     owner = _mcp_owner() if _mcp_owner is not None else None
+    if owner is not None and getattr(owner, "_mcp_auth", None) is not None:
+        return                    # the route checks credentials (#427)
     if owner is not None:
         owner._mcp_exposure_warned = True    # one warning per app, not two (#363)
     warnings.warn(
@@ -150,6 +280,8 @@ def _warn_on_remote_client() -> None:
         fd = _mcp_owner() if _mcp_owner is not None else None
         if fd is None or getattr(fd, "_mcp_exposure_warned", False):
             return
+        if getattr(fd, "_mcp_auth", None) is not None:
+            return                # the route checks credentials (#427)
         addr = fd.app.backend.request_adapter().remote_addr
         if not addr or _is_loopback(addr):
             return
@@ -2043,9 +2175,13 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         _patch_get_dash_component()         # #297
         _patch_tool_images()                # #312
         _patch_remote_client_warning()      # #363
+        auth = getattr(fd, "_mcp_auth", None)
+        if not getattr(fd, "_backend", None):
+            _install_flask_mcp_auth(fd, mcp_path)       # #427
         enable_mcp_server(fd.app, mcp_path)
         if getattr(fd, "_backend", None):
-            _install_asgi_mcp_request_context(fd.app.server, mcp_path)
+            _require_guard(_install_asgi_mcp_request_context(
+                fd.app.server, mcp_path, auth=auth), auth)
         return
 
     # ----- fast_dash value-add tools (stateful: drive the live app) --------- #
@@ -2515,15 +2651,29 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
     _patch_get_dash_component()             # #297
     _patch_tool_images()                    # #312
     _patch_remote_client_warning()          # #363
+    auth = getattr(fd, "_mcp_auth", None)
+    if not getattr(fd, "_backend", None):
+        _install_flask_mcp_auth(fd, mcp_path)           # #427
     enable_mcp_server(fd.app, mcp_path)
 
     # On an ASGI backend, work around an upstream Dash 4.3 bug that breaks the
     # /mcp route (see _install_asgi_mcp_request_context). It also streams
-    # invoke's progress there; on Flask a request hook does (#371).
+    # invoke's progress there, and checks mcp_auth; on Flask request hooks do
+    # (#371, #427).
     if getattr(fd, "_backend", None):
-        _install_asgi_mcp_request_context(fd.app.server, mcp_path, progress=True)
+        _require_guard(_install_asgi_mcp_request_context(
+            fd.app.server, mcp_path, progress=True, auth=auth), auth)
     else:
         _install_flask_progress_stream(fd, mcp_path)
+
+
+def _require_guard(installed, auth) -> None:
+    """Fail closed: mcp_auth set but the ASGI guard could not be installed."""
+    if auth is not None and not installed:
+        raise RuntimeError(
+            "mcp_auth is set but the /mcp auth middleware could not be "
+            "installed on this backend; refusing to serve /mcp unauthenticated."
+        )
 
 
 _FASTDASH_MCP_INSTRUCTIONS = (
@@ -2685,7 +2835,8 @@ def _override_mcp_instructions() -> None:
         pass
 
 
-def _install_asgi_mcp_request_context(server, mcp_path: str, progress: bool = False) -> None:
+def _install_asgi_mcp_request_context(server, mcp_path: str, progress: bool = False,
+                                      auth=None) -> bool:
     """Make Dash's native ``/mcp`` route work on the FastAPI/Quart backend.
 
     Dash 4.3's ``DashMiddleware`` only sets the per-request context (and the
@@ -2706,9 +2857,18 @@ def _install_asgi_mcp_request_context(server, mcp_path: str, progress: bool = Fa
         )
         from starlette.requests import Request  # type: ignore[import-not-found]
     except Exception:
-        return
+        return False
 
     suffix = "/" + mcp_path.strip("/")
+    denied = _unauthorized_body(auth) if auth is not None else b""
+
+    async def _refuse(send):
+        await send({"type": "http.response.start", "status": 401, "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(denied)).encode()),
+            (b"www-authenticate", _WWW_AUTHENTICATE.encode()),
+        ]})
+        await send({"type": "http.response.body", "body": denied})
 
     def _replay(body, receive):
         sent = False
@@ -2730,6 +2890,13 @@ def _install_asgi_mcp_request_context(server, mcp_path: str, progress: bool = Fa
                 "path", ""
             ).rstrip("/").endswith(suffix):
                 request = Request(scope, receive=receive)
+                # Check credentials before reading the body or running any
+                # tool (#427).
+                if auth is not None and scope.get("method") != "OPTIONS" and not (
+                    _auth_allows(auth, request, request.headers.get("authorization"))
+                ):
+                    await _refuse(send)
+                    return
                 body = await request.body()
                 try:
                     ct = request.headers.get("content-type", "")
@@ -2772,6 +2939,7 @@ def _install_asgi_mcp_request_context(server, mcp_path: str, progress: bool = Fa
                 await self.app(scope, receive, send)
 
     server.add_middleware(_MCPRequestContext)
+    return True
 
 
 async def _asgi_progress_stream(request, token, scope, receive, send):
@@ -2973,7 +3141,7 @@ class MCPTestClient(_ToolClient):
     another process, use ``fast_dash.connect(url)``: same methods, real HTTP.
     """
 
-    def __init__(self, fd):
+    def __init__(self, fd, headers=None):
         if not getattr(fd, "mcp_server_enabled", False):
             raise RuntimeError(
                 "mcp_test_client() needs an app built with mcp_server=True."
@@ -2983,6 +3151,12 @@ class MCPTestClient(_ToolClient):
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
         }
+        # An app with token mcp_auth: send its first token, so tests run as an
+        # authorized agent. ``headers=`` overrides (e.g. to test a refusal).
+        auth = getattr(fd, "_mcp_auth", None)
+        if isinstance(auth, tuple):
+            self._headers["Authorization"] = f"Bearer {auth[0]}"
+        self._headers.update(headers or {})
         if not getattr(fd, "_backend", None):
             self._http = fd.app.server.test_client()
         self._start()

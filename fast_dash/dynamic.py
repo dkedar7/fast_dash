@@ -323,6 +323,7 @@ class DynamicDash:
         mcp_port: int = 8001,
         mcp_host: str = "127.0.0.1",
         agent_activity: str | None = "notify",
+        mcp_auth=None,
         **dash_kwargs,
     ):
         if parent_control is not None and spec_resolver is None:
@@ -347,8 +348,14 @@ class DynamicDash:
         self.mcp_server_enabled = bool(mcp_server)
         self.mcp_port = mcp_port
         self.mcp_host = mcp_host
-        from fast_dash.mcp import check_agent_activity
+        from fast_dash.mcp import check_agent_activity, check_mcp_auth
         self.agent_activity = check_agent_activity(agent_activity)
+        # Bearer-token / custom auth on /mcp; see FastDash(mcp_auth=) (#427).
+        _auth = check_mcp_auth(mcp_auth)
+        self._mcp_auth = _auth if self.mcp_server_enabled else None
+        if not self.mcp_server_enabled and mcp_auth not in (None, False):
+            warnings.warn("mcp_auth has no effect without mcp_server=True.",
+                          stacklevel=2)
         self._mcp_thread = None
         self._mcp_state = None
         if self.mcp_server_enabled:
@@ -688,15 +695,16 @@ class DynamicDash:
                     result.append(no_update)
                 return result[:n_out]
 
-    def mcp_test_client(self):
+    def mcp_test_client(self, headers=None):
         """A synchronous client for this app's MCP tools, for tests (#325).
 
         Calls go through the real ``/mcp`` route in-process: no server, port
-        or ``asyncio``. See ``fast_dash.mcp.MCPTestClient``.
+        or ``asyncio``. ``headers=`` adds or overrides request headers (#427).
+        See ``fast_dash.mcp.MCPTestClient``.
         """
         from fast_dash.mcp import MCPTestClient
 
-        return MCPTestClient(self)
+        return MCPTestClient(self, headers=headers)
 
     def run(self, debug: bool = False, port: int = None, **kwargs):
         """Convenience wrapper around the Dash dev server.

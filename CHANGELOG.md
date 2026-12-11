@@ -1,5 +1,18 @@
 # Release 0.7.35
 
+## Unreleased
+
+### Added
+- **`mcp_auth=` requires a bearer token on `/mcp`** (#427). `FastDash`,
+  `@fastdash` and `DynamicDash` take `mcp_auth=`: a token string or a list of
+  tokens (checked against `Authorization: Bearer <token>`), or a callable
+  `check(request) -> bool`. Left unset, it reads `$FASTDASH_MCP_TOKEN`, and
+  `False` turns it off. A refused request gets `401` and
+  `WWW-Authenticate: Bearer` before any tool runs, on both the Flask and the
+  FastAPI backend. The web UI is unaffected. With auth on, the non-loopback
+  exposure warnings are not raised. `mcp_test_client()` sends the app's token
+  and takes `headers=`.
+
 ## 0.7.35 (2026-12-10)
 
 ### Fixed
