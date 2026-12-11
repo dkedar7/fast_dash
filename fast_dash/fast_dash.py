@@ -421,6 +421,7 @@ class FastDash(ChatAppMixin):
         mcp_port=8001,
         mcp_host="127.0.0.1",
         agent_activity="notify",
+        mcp_auth=None,
         **kwargs
     ):
         """
@@ -515,6 +516,13 @@ class FastDash(ChatAppMixin):
                 in the browser each time an agent sets an input, runs the app or rebuilds the form, so a human \
                 watching can tell the agent's change from their own. ``None`` keeps the mirror silent. \
                 Defaults to "notify".
+
+            mcp_auth (str, list of str, callable, None or False, optional): With ``mcp_server=True``, require \
+                credentials on the ``/mcp`` route (the web UI is unaffected). A token string or a list of \
+                tokens requires ``Authorization: Bearer <token>`` on every ``/mcp`` request; a callable \
+                ``check(request) -> bool`` runs your own check. A refused request gets ``401`` before any tool \
+                runs. ``None`` reads the token from the ``FASTDASH_MCP_TOKEN`` env var if it is set, else no auth; \
+                ``False`` turns auth off even if it is set. Defaults to None.
         """
 
         # Detect pipeline (steps) mode
@@ -523,8 +531,14 @@ class FastDash(ChatAppMixin):
         self.mcp_server_enabled = bool(mcp_server)
         self.mcp_port = mcp_port
         self.mcp_host = mcp_host
-        from .mcp import check_agent_activity
+        from .mcp import check_agent_activity, check_mcp_auth
         self.agent_activity = check_agent_activity(agent_activity)
+        # Validated even without mcp_server, so a bad value fails at once (#427).
+        _auth = check_mcp_auth(mcp_auth)
+        self._mcp_auth = _auth if self.mcp_server_enabled else None
+        if not self.mcp_server_enabled and mcp_auth not in (None, False):
+            warnings.warn("mcp_auth has no effect without mcp_server=True.",
+                          stacklevel=2)
         self._mcp_thread = None
         self._mcp_state = None
         if self.mcp_server_enabled:
@@ -1557,15 +1571,17 @@ class FastDash(ChatAppMixin):
             next_disabled = current_idx not in (completed_set or [])
             return styles + [back_disabled, next_disabled]
 
-    def mcp_test_client(self):
+    def mcp_test_client(self, headers=None):
         """A synchronous client for this app's MCP tools, for tests (#325).
 
         Calls go through the real ``/mcp`` route in-process: no server, port
-        or ``asyncio``. See ``fast_dash.mcp.MCPTestClient``.
+        or ``asyncio``. With a token ``mcp_auth``, it sends the app's first
+        token; ``headers=`` adds or overrides request headers (#427). See
+        ``fast_dash.mcp.MCPTestClient``.
         """
         from fast_dash.mcp import MCPTestClient
 
-        return MCPTestClient(self)
+        return MCPTestClient(self, headers=headers)
 
     def run(self, debug=None, port=None, host=None, **kwargs):
         """Start the server. Keyword arguments (``debug``, ``port``, ``host``,
@@ -3000,6 +3016,7 @@ def fastdash(
     mcp_port=8001,
     mcp_host="127.0.0.1",
     agent_activity="notify",
+    mcp_auth=None,
     **kwargs
 ):
     """
@@ -3124,6 +3141,7 @@ def fastdash(
             mcp_port=mcp_port,
             mcp_host=mcp_host,
             agent_activity=agent_activity,
+            mcp_auth=mcp_auth,
             **kwargs
         )
 

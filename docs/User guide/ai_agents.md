@@ -115,8 +115,8 @@ or add it to the project's `.mcp.json`:
     them) is never rewritten, since that would drop them; the command prints
     the entry to add by hand instead. In these cases it exits with status 1.
 
-    If a proxy guards `/mcp`, as the security notes on this page recommend, pass
-    its credentials with `--header "Name: value"` (repeatable), or with
+    If `/mcp` needs credentials (the app's own `mcp_auth=`, or a proxy), pass
+    them with `--header "Name: value"` (repeatable), or with
     `--bearer-env VAR` to send `Authorization: Bearer` with the token from
     that environment variable, which keeps it out of the command line and CI
     logs:
@@ -533,14 +533,47 @@ The same ASGI backend also powers native-WebSocket **streaming** for
 ## Security & limitations
 
 !!! warning
-    The MCP route shares the web app's host/port and has **no authentication** —
-    anyone who can reach it can drive your callback. Keep it bound to
-    `127.0.0.1` (the default) during development, and put it behind your own
-    auth before exposing it. Serving on a non-loopback host (e.g.
-    `run_kwargs={"host": "0.0.0.0"}`) with `mcp_server=True` raises a warning.
-    `gunicorn app:server` and `uvicorn app:server` never call `run()`, so
-    there the route warns instead, once, the first time a request reaches it
-    from a non-loopback address.
+    By default the MCP route shares the web app's host/port and has **no
+    authentication** — anyone who can reach it can drive your callback. Keep it
+    bound to `127.0.0.1` (the default) during development, and turn on
+    `mcp_auth=` (below) or put it behind your own auth before exposing it.
+    Serving an unauthenticated `/mcp` on a non-loopback host (e.g.
+    `run_kwargs={"host": "0.0.0.0"}`) raises a warning. `gunicorn app:server`
+    and `uvicorn app:server` never call `run()`, so there the route warns
+    instead, once, the first time a request reaches it from a non-loopback
+    address.
+
+### Require a token on `/mcp`
+
+`mcp_auth=` makes the `/mcp` route require credentials. The web UI is
+unaffected. A request that fails the check gets `401` with
+`WWW-Authenticate: Bearer` before any tool runs.
+
+```python
+import os
+
+# Accept one or more bearer tokens...
+FastDash(callback_fn=fn, mcp_server=True, mcp_auth=os.environ["MY_TOKEN"])
+
+# ...or leave mcp_auth unset and export FASTDASH_MCP_TOKEN: it is read when
+# the app is built, which keeps the token out of your source.
+FastDash(callback_fn=fn, mcp_server=True).run(run_kwargs={"host": "0.0.0.0"})
+```
+
+| `mcp_auth=` | `/mcp` accepts |
+|---|---|
+| `None` (default) | `Authorization: Bearer $FASTDASH_MCP_TOKEN` if that env var is set; otherwise anyone |
+| `"tok"` or `["tok-a", "tok-b"]` | `Authorization: Bearer <one of the tokens>` |
+| a callable `check(request) -> bool` | requests your function returns `True` for. It gets Flask's `request`, or a Starlette `Request` on `backend="fastapi"`; an exception counts as a refusal |
+| `False` | anyone, even if `FASTDASH_MCP_TOKEN` is set |
+
+With auth on, the non-loopback warnings above are not raised. The client side
+already speaks it: `connect(url, headers={"Authorization": "Bearer tok"})`, and
+`fastdash doctor --mcp URL --bearer-env FASTDASH_MCP_TOKEN`. An app's own
+`mcp_test_client()` sends its first token for you; pass `headers=` to override.
+
+Tokens are compared in constant time, but they travel in a header: serve over
+HTTPS (a TLS-terminating proxy or host) when the route is reachable off-box.
 
 - **One MCP-enabled app per process** (Dash's tool registry is process-global).
 - **Multi-function and steps modes** skip the MCP surface.
