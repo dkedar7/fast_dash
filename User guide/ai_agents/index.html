@@ -506,6 +506,19 @@
     Security &amp; limitations
   </a>
   
+    <nav class="md-nav" aria-label="Security & limitations">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#require-a-token-on-mcp" class="md-nav__link">
+    Require a token on /mcp
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -870,6 +883,19 @@
     Security &amp; limitations
   </a>
   
+    <nav class="md-nav" aria-label="Security & limitations">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#require-a-token-on-mcp" class="md-nav__link">
+    Require a token on /mcp
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -975,8 +1001,8 @@ entry under that name (another server, or this app at an old URL), it is
 left alone unless you add <code>--force</code>. A file with comments (VS Code allows
 them) is never rewritten, since that would drop them; the command prints
 the entry to add by hand instead. In these cases it exits with status 1.</p>
-<p>If a proxy guards <code>/mcp</code>, as the security notes on this page recommend, pass
-its credentials with <code>--header "Name: value"</code> (repeatable), or with
+<p>If <code>/mcp</code> needs credentials (the app's own <code>mcp_auth=</code>, or a proxy), pass
+them with <code>--header "Name: value"</code> (repeatable), or with
 <code>--bearer-env VAR</code> to send <code>Authorization: Bearer</code> with the token from
 that environment variable, which keeps it out of the command line and CI
 logs:</p>
@@ -1359,15 +1385,61 @@ on Dash's ASGI backend, where updates stream over a WebSocket with <code>set_pro
 <h2 id="security-limitations">Security &amp; limitations</h2>
 <div class="admonition warning">
 <p class="admonition-title">Warning</p>
-<p>The MCP route shares the web app's host/port and has <strong>no authentication</strong> —
-anyone who can reach it can drive your callback. Keep it bound to
-<code>127.0.0.1</code> (the default) during development, and put it behind your own
-auth before exposing it. Serving on a non-loopback host (e.g.
-<code>run_kwargs={"host": "0.0.0.0"}</code>) with <code>mcp_server=True</code> raises a warning.
-<code>gunicorn app:server</code> and <code>uvicorn app:server</code> never call <code>run()</code>, so
-there the route warns instead, once, the first time a request reaches it
-from a non-loopback address.</p>
+<p>By default the MCP route shares the web app's host/port and has <strong>no
+authentication</strong> — anyone who can reach it can drive your callback. Keep it
+bound to <code>127.0.0.1</code> (the default) during development, and turn on
+<code>mcp_auth=</code> (below) or put it behind your own auth before exposing it.
+Serving an unauthenticated <code>/mcp</code> on a non-loopback host (e.g.
+<code>run_kwargs={"host": "0.0.0.0"}</code>) raises a warning. <code>gunicorn app:server</code>
+and <code>uvicorn app:server</code> never call <code>run()</code>, so there the route warns
+instead, once, the first time a request reaches it from a non-loopback
+address.</p>
 </div>
+<h3 id="require-a-token-on-mcp">Require a token on <code>/mcp</code></h3>
+<p><code>mcp_auth=</code> makes the <code>/mcp</code> route require credentials. The web UI is
+unaffected. A request that fails the check gets <code>401</code> with
+<code>WWW-Authenticate: Bearer</code> before any tool runs.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+
+<span class="c1"># Accept one or more bearer tokens...</span>
+<span class="n">FastDash</span><span class="p">(</span><span class="n">callback_fn</span><span class="o">=</span><span class="n">fn</span><span class="p">,</span> <span class="n">mcp_server</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">mcp_auth</span><span class="o">=</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">&quot;MY_TOKEN&quot;</span><span class="p">])</span>
+
+<span class="c1"># ...or leave mcp_auth unset and export FASTDASH_MCP_TOKEN: it is read when</span>
+<span class="c1"># the app is built, which keeps the token out of your source.</span>
+<span class="n">FastDash</span><span class="p">(</span><span class="n">callback_fn</span><span class="o">=</span><span class="n">fn</span><span class="p">,</span> <span class="n">mcp_server</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">run_kwargs</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;host&quot;</span><span class="p">:</span> <span class="s2">&quot;0.0.0.0&quot;</span><span class="p">})</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th><code>mcp_auth=</code></th>
+<th><code>/mcp</code> accepts</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>None</code> (default)</td>
+<td><code>Authorization: Bearer $FASTDASH_MCP_TOKEN</code> if that env var is set; otherwise anyone</td>
+</tr>
+<tr>
+<td><code>"tok"</code> or <code>["tok-a", "tok-b"]</code></td>
+<td><code>Authorization: Bearer &lt;one of the tokens&gt;</code></td>
+</tr>
+<tr>
+<td>a callable <code>check(request) -&gt; bool</code></td>
+<td>requests your function returns <code>True</code> for. It gets Flask's <code>request</code>, or a Starlette <code>Request</code> on <code>backend="fastapi"</code>; an exception counts as a refusal</td>
+</tr>
+<tr>
+<td><code>False</code></td>
+<td>anyone, even if <code>FASTDASH_MCP_TOKEN</code> is set</td>
+</tr>
+</tbody>
+</table>
+<p>With auth on, the non-loopback warnings above are not raised. The client side
+already speaks it: <code>connect(url, headers={"Authorization": "Bearer tok"})</code>, and
+<code>fastdash doctor --mcp URL --bearer-env FASTDASH_MCP_TOKEN</code>. An app's own
+<code>mcp_test_client()</code> sends its first token for you; pass <code>headers=</code> to override.</p>
+<p>Tokens are compared in constant time, but they travel in a header: serve over
+HTTPS (a TLS-terminating proxy or host) when the route is reachable off-box.</p>
 <ul>
 <li><strong>One MCP-enabled app per process</strong> (Dash's tool registry is process-global).</li>
 <li><strong>Multi-function and steps modes</strong> skip the MCP surface.</li>
