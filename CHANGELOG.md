@@ -1,6 +1,6 @@
-# Release 0.7.35
+# Release 0.7.36
 
-## Unreleased
+## 0.7.36 (2026-12-11)
 
 ### Added
 - **`mcp_auth=` requires a bearer token on `/mcp`** (#427). `FastDash`,
