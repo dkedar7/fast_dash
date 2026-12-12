@@ -58,6 +58,17 @@ or add it to the project's `.mcp.json`:
     curl -fsS http://127.0.0.1:8080/mcp | grep -q "mcp stream open" && echo "MCP is up"
     ```
 
+    If the app requires a token on `/mcp` (`mcp_auth=` is set, or
+    `FASTDASH_MCP_TOKEN` is in its environment; see
+    [Require a token on `/mcp`](#require-a-token-on-mcp)), the plain check
+    gets `401` and fails, so a health check built on it reports a healthy app
+    as down. Send the token:
+
+    ```bash
+    curl -fsS -H "Authorization: Bearer $FASTDASH_MCP_TOKEN" \
+      http://127.0.0.1:8080/mcp | grep -q "mcp stream open" && echo "MCP is up"
+    ```
+
     Check `/mcp` itself: other paths under it, such as `/mcp/health`, return
     the web page even when MCP is running.
 
@@ -568,8 +579,11 @@ FastDash(callback_fn=fn, mcp_server=True).run(run_kwargs={"host": "0.0.0.0"})
 | `False` | anyone, even if `FASTDASH_MCP_TOKEN` is set |
 
 With auth on, the non-loopback warnings above are not raised. The client side
-already speaks it: `connect(url, headers={"Authorization": "Bearer tok"})`, and
-`fastdash doctor --mcp URL --bearer-env FASTDASH_MCP_TOKEN`. An app's own
+already speaks it: `connect(url, headers={"Authorization": "Bearer tok"})`,
+`fastdash doctor --mcp URL --bearer-env FASTDASH_MCP_TOKEN`, and the
+[readiness check](#connect-an-agent) with `curl -H "Authorization: Bearer ..."`.
+A container health check must send the token too, or it will mark the app
+unhealthy and restart it. An app's own
 `mcp_test_client()` sends its first token for you; pass `headers=` to override.
 
 Tokens are compared in constant time, but they travel in a header: serve over

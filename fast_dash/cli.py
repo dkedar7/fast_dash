@@ -134,7 +134,8 @@ def doctor_mcp(url, as_json=False, timeout=30.0, invoke=False, invoke_inputs=Non
     so the check works as a startup gate (#392). ``app`` (an
     ``AppProcess``, from ``--app``) ends the wait early if the app exits and
     adds its details to the report (#395). ``headers`` go with every request,
-    for an /mcp behind an authenticating proxy (#402).
+    for an /mcp that needs credentials: the app's own ``mcp_auth`` (#427)
+    or an authenticating proxy (#402).
     """
     import json
     import sys
@@ -258,7 +259,7 @@ def main():
     doctor_parser.add_argument(
         "--header", action="append", metavar='"NAME: VALUE"', default=[],
         help="With --mcp or --app: send this header with every request, e.g. "
-             "for a proxy that guards /mcp (repeatable)",
+             "for a proxy or mcp_auth that guards /mcp (repeatable)",
     )
     doctor_parser.add_argument(
         "--bearer-env", metavar="VAR", default=None,
