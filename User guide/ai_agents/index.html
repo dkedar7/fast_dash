@@ -957,6 +957,14 @@ app's web page when it isn't. That makes a one-line readiness check for a
 container health check or CI:</p>
 <div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-fsS<span class="w"> </span>http://127.0.0.1:8080/mcp<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-q<span class="w"> </span><span class="s2">&quot;mcp stream open&quot;</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">&quot;MCP is up&quot;</span>
 </code></pre></div>
+<p>If the app requires a token on <code>/mcp</code> (<code>mcp_auth=</code> is set, or
+<code>FASTDASH_MCP_TOKEN</code> is in its environment; see
+<a href="#require-a-token-on-mcp">Require a token on <code>/mcp</code></a>), the plain check
+gets <code>401</code> and fails, so a health check built on it reports a healthy app
+as down. Send the token:</p>
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-fsS<span class="w"> </span>-H<span class="w"> </span><span class="s2">&quot;Authorization: Bearer </span><span class="nv">$FASTDASH_MCP_TOKEN</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>http://127.0.0.1:8080/mcp<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-q<span class="w"> </span><span class="s2">&quot;mcp stream open&quot;</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">&quot;MCP is up&quot;</span>
+</code></pre></div>
 <p>Check <code>/mcp</code> itself: other paths under it, such as <code>/mcp/health</code>, return
 the web page even when MCP is running.</p>
 <p>To check what an agent will actually see, run <code>fastdash doctor --mcp</code>
@@ -1435,8 +1443,11 @@ unaffected. A request that fails the check gets <code>401</code> with
 </tbody>
 </table>
 <p>With auth on, the non-loopback warnings above are not raised. The client side
-already speaks it: <code>connect(url, headers={"Authorization": "Bearer tok"})</code>, and
-<code>fastdash doctor --mcp URL --bearer-env FASTDASH_MCP_TOKEN</code>. An app's own
+already speaks it: <code>connect(url, headers={"Authorization": "Bearer tok"})</code>,
+<code>fastdash doctor --mcp URL --bearer-env FASTDASH_MCP_TOKEN</code>, and the
+<a href="#connect-an-agent">readiness check</a> with <code>curl -H "Authorization: Bearer ..."</code>.
+A container health check must send the token too, or it will mark the app
+unhealthy and restart it. An app's own
 <code>mcp_test_client()</code> sends its first token for you; pass <code>headers=</code> to override.</p>
 <p>Tokens are compared in constant time, but they travel in a header: serve over
 HTTPS (a TLS-terminating proxy or host) when the route is reachable off-box.</p>
