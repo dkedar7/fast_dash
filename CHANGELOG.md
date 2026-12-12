@@ -1,6 +1,6 @@
-# Release 0.7.36
+# Release 0.7.37
 
-## Unreleased
+## 0.7.37 (2026-12-12)
 
 ### Fixed
 - **The MCP readiness check in the docs covers a token-guarded `/mcp`**
