@@ -1,5 +1,16 @@
 # Release 0.7.36
 
+## Unreleased
+
+### Fixed
+- **The MCP readiness check in the docs covers a token-guarded `/mcp`**
+  (#430). The `curl ... /mcp | grep "mcp stream open"` one-liner sends no
+  credentials, so with `mcp_auth=` or `FASTDASH_MCP_TOKEN` set it got `401`
+  and a health check built on it reported a healthy app as down. The tip now
+  shows the form with `-H "Authorization: Bearer $FASTDASH_MCP_TOKEN"` and
+  links the auth section, which links back. `fastdash doctor --header` help
+  now names `mcp_auth` as well as a proxy.
+
 ## 0.7.36 (2026-12-11)
 
 ### Added
