@@ -568,7 +568,7 @@ FastDash(callback_fn=fn, mcp_server=True, mcp_auth=os.environ["MY_TOKEN"])
 
 # ...or leave mcp_auth unset and export FASTDASH_MCP_TOKEN: it is read when
 # the app is built, which keeps the token out of your source.
-FastDash(callback_fn=fn, mcp_server=True).run(run_kwargs={"host": "0.0.0.0"})
+FastDash(callback_fn=fn, mcp_server=True).run(host="0.0.0.0")
 ```
 
 | `mcp_auth=` | `/mcp` accepts |

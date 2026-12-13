@@ -1,5 +1,15 @@
 # Release 0.7.37
 
+## Unreleased
+
+### Fixed
+- **The "Require a token on `/mcp`" example runs** (#433). It called
+  `.run(run_kwargs={"host": "0.0.0.0"})`, but `run_kwargs=` is a constructor
+  argument, so the snippet crashed in werkzeug with `run_simple() got an
+  unexpected keyword argument 'run_kwargs'`. It now uses
+  `.run(host="0.0.0.0")`. `FastDash.run()` and `DynamicDash.run()` now reject
+  `run_kwargs=` with a `TypeError` that names both correct forms.
+
 ## 0.7.37 (2026-12-12)
 
 ### Fixed

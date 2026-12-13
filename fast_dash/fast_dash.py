@@ -1586,6 +1586,7 @@ class FastDash(ChatAppMixin):
     def run(self, debug=None, port=None, host=None, **kwargs):
         """Start the server. Keyword arguments (``debug``, ``port``, ``host``,
         and any other Dash ``run()`` option) override the constructor's (#205)."""
+        _reject_run_kwargs(kwargs)
         overrides = dict(kwargs)
         for key, val in (("debug", debug), ("port", port), ("host", host)):
             if val is not None:
@@ -2975,6 +2976,21 @@ class FastDash(ChatAppMixin):
                 State(component_id, component_property),
                 prevent_initial_call=True,
             )
+
+
+def _reject_run_kwargs(kwargs):
+    """``run(run_kwargs=...)`` is a mistake: say so before Flask does (#433).
+
+    ``run()`` forwards unknown keywords to Dash, so this reached werkzeug's
+    ``run_simple()`` as a cryptic ``unexpected keyword argument`` and the
+    host it carried was never applied.
+    """
+    if "run_kwargs" in kwargs:
+        raise TypeError(
+            "run() takes server options directly, e.g. run(host='0.0.0.0', "
+            "port=8080); run_kwargs= is a constructor argument: "
+            "FastDash(..., run_kwargs={...})."
+        )
 
 
 def fastdash(

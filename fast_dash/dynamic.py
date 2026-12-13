@@ -714,6 +714,11 @@ class DynamicDash:
         as :class:`FastDash`. An explicit ``run(port=...)`` wins over a
         ``DynamicDash(..., port=...)`` constructor value.
         """
+        if "run_kwargs" in kwargs:          # #433: say so before Flask does
+            raise TypeError(
+                "run() takes server options directly, e.g. run(host='0.0.0.0', "
+                "port=8080); run_kwargs= is not a DynamicDash argument."
+            )
         if port is None:
             port = self._port if self._port is not None else 8050
         if self.mcp_server_enabled:
