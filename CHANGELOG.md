@@ -1,6 +1,6 @@
-# Release 0.7.37
+# Release 0.7.38
 
-## Unreleased
+## 0.7.38 (2026-12-13)
 
 ### Fixed
 - **The "Require a token on `/mcp`" example runs** (#433). It called
