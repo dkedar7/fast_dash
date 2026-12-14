@@ -416,6 +416,21 @@ output's PNG bytes are in the result's `.images`.
 frame's text as a yielding callback produces it (see
 [Watch a long run](#watch-a-long-run)).
 
+The native resources are there too. `app.resources` lists their URIs,
+`app.read_resource(uri)` reads one, and `app.layout()` and `app.components()`
+are short for the two Dash serves. JSON comes back parsed:
+
+```python
+with connect("http://127.0.0.1:8080/mcp") as app:
+    print(app.resources)            # ['dash://layout', 'dash://components']
+    types = {c["id"]: c["type"] for c in app.components()}
+    print(types["n"], types["color"])   # NumberInput ColorInput
+    tree = app.layout()             # the full component tree, as a dict
+```
+
+`components()` lists every component with an id, including the app's own
+chrome (stores, buttons, the sidebar), not only its inputs.
+
 A bad call raises `fast_dash.mcp.MCPError` with the reason: the server can't be
 reached, nothing is mounted at that path, or a tool failed. A rejected input is
 not an error; it comes back as `{"ok": False, "errors": {...}}`, as it does for
@@ -427,7 +442,9 @@ between frames. On a timeout, the client asks the server to cancel the call
 
 For async code, or to see the raw protocol, use the official
 [`mcp`](https://pypi.org/project/mcp/) client SDK (`pip install mcp`) and its
-streamable-HTTP client against the same URL.
+streamable-HTTP client against the same URL. Its client API has changed
+between releases (the function name, what it yields and how it takes
+headers), so follow the docs for the version you install.
 
 ### Test it without a server
 
