@@ -1,5 +1,16 @@
 # Release 0.7.38
 
+## Unreleased
+
+### Added
+- **`connect()` and `mcp_test_client()` read resources** (#436). Both had a
+  method for every tool, but `dash://layout` and `dash://components` needed
+  the async `mcp` SDK. Now `app.resources` lists the URIs and
+  `app.read_resource(uri)` reads one, returning JSON parsed, other text as
+  `str` and binary as `bytes`. `app.layout()` and `app.components()` are
+  shortcuts for the two Dash resources. An unknown URI raises `MCPError`
+  naming the ones the app serves.
+
 ## 0.7.38 (2026-12-13)
 
 ### Fixed

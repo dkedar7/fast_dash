@@ -3062,6 +3062,60 @@ class _ToolClient:
             payload = {"result": payload}
         return MCPToolResult(payload, content)
 
+    @property
+    def resources(self):
+        """The URIs of the resources the app serves, e.g. ``dash://layout`` (#436).
+
+        Fetched on first use, then kept, like ``tools``.
+        """
+        cached = self.__dict__.get("_resource_uris")
+        if cached is None:
+            listed = self._rpc("resources/list").get("resources", [])
+            cached = self._resource_uris = [r["uri"] for r in listed if "uri" in r]
+        return list(cached)
+
+    def read_resource(self, uri):
+        """Read resource ``uri`` and return its content (#436).
+
+        A JSON resource comes back parsed (``dash://layout`` is a dict,
+        ``dash://components`` a list), other text as ``str`` and binary as
+        ``bytes``. A resource with several parts returns a list of them.
+        """
+        try:
+            result = self._rpc("resources/read", {"uri": uri})
+        except MCPError as exc:
+            try:
+                served = self.resources
+            except MCPError:
+                raise exc from None
+            if uri not in served:
+                raise MCPError(
+                    f"no resource {uri!r}; the app serves {served}") from None
+            raise
+        parts = []
+        for part in result.get("contents") or []:
+            if "text" in part:
+                text = part["text"]
+                if "json" in (part.get("mimeType") or ""):
+                    try:
+                        text = json.loads(text)
+                    except ValueError:
+                        pass
+                parts.append(text)
+            elif "blob" in part:
+                parts.append(base64.b64decode(part["blob"]))
+        if not parts:
+            raise MCPError(f"resource {uri!r} came back empty")
+        return parts[0] if len(parts) == 1 else parts
+
+    def layout(self):
+        """The app's component tree: the ``dash://layout`` resource (#436)."""
+        return self.read_resource("dash://layout")
+
+    def components(self):
+        """Every component with an id and its Dash type: ``dash://components`` (#436)."""
+        return self.read_resource("dash://components")
+
     def __getattr__(self, name):
         if not name.startswith("_") and name in self.__dict__.get("_schemas", {}):
             return functools.partial(self.call, name)
