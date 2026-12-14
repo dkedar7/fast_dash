@@ -1,6 +1,6 @@
-# Release 0.7.38
+# Release 0.7.39
 
-## Unreleased
+## 0.7.39 (2026-12-14)
 
 ### Added
 - **`connect()` and `mcp_test_client()` read resources** (#436). Both had a
