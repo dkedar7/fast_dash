@@ -1291,6 +1291,17 @@ output's PNG bytes are in the result's <code>.images</code>.
 <code>app.invoke(inputs={...}, on_progress=print)</code> calls <code>on_progress</code> with each
 frame's text as a yielding callback produces it (see
 <a href="#watch-a-long-run">Watch a long run</a>).</p>
+<p>The native resources are there too. <code>app.resources</code> lists their URIs,
+<code>app.read_resource(uri)</code> reads one, and <code>app.layout()</code> and <code>app.components()</code>
+are short for the two Dash serves. JSON comes back parsed:</p>
+<div class="highlight"><pre><span></span><code><span class="k">with</span> <span class="n">connect</span><span class="p">(</span><span class="s2">&quot;http://127.0.0.1:8080/mcp&quot;</span><span class="p">)</span> <span class="k">as</span> <span class="n">app</span><span class="p">:</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">app</span><span class="o">.</span><span class="n">resources</span><span class="p">)</span>            <span class="c1"># [&#39;dash://layout&#39;, &#39;dash://components&#39;]</span>
+    <span class="n">types</span> <span class="o">=</span> <span class="p">{</span><span class="n">c</span><span class="p">[</span><span class="s2">&quot;id&quot;</span><span class="p">]:</span> <span class="n">c</span><span class="p">[</span><span class="s2">&quot;type&quot;</span><span class="p">]</span> <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">app</span><span class="o">.</span><span class="n">components</span><span class="p">()}</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">types</span><span class="p">[</span><span class="s2">&quot;n&quot;</span><span class="p">],</span> <span class="n">types</span><span class="p">[</span><span class="s2">&quot;color&quot;</span><span class="p">])</span>   <span class="c1"># NumberInput ColorInput</span>
+    <span class="n">tree</span> <span class="o">=</span> <span class="n">app</span><span class="o">.</span><span class="n">layout</span><span class="p">()</span>             <span class="c1"># the full component tree, as a dict</span>
+</code></pre></div>
+<p><code>components()</code> lists every component with an id, including the app's own
+chrome (stores, buttons, the sidebar), not only its inputs.</p>
 <p>A bad call raises <code>fast_dash.mcp.MCPError</code> with the reason: the server can't be
 reached, nothing is mounted at that path, or a tool failed. A rejected input is
 not an error; it comes back as <code>{"ok": False, "errors": {...}}</code>, as it does for
@@ -1301,7 +1312,9 @@ between frames. On a timeout, the client asks the server to cancel the call
 (see <a href="#stop-a-long-run">Stop a long run</a>) and raises <code>MCPError</code>.</p>
 <p>For async code, or to see the raw protocol, use the official
 <a href="https://pypi.org/project/mcp/"><code>mcp</code></a> client SDK (<code>pip install mcp</code>) and its
-streamable-HTTP client against the same URL.</p>
+streamable-HTTP client against the same URL. Its client API has changed
+between releases (the function name, what it yields and how it takes
+headers), so follow the docs for the version you install.</p>
 <h3 id="test-it-without-a-server">Test it without a server</h3>
 <p><code>app.mcp_test_client()</code> calls the same tools in-process and synchronously: no
 server, port, <code>asyncio</code> or <code>mcp</code> package. Each call is a JSON-RPC request to the
