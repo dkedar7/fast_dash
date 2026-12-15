@@ -1,5 +1,17 @@
 # Release 0.7.39
 
+## Unreleased
+
+### Fixed
+- **`set_form`'s spec shape is discoverable over MCP** (#439). Its input
+  schema was `{"items": {}}`, so an agent following the docs guessed the spec
+  keys and its first call failed. The schema now lists each spec's keys
+  (`name` and `type` required; `label`, `value`, `props`, and `default` as an
+  alias for `value`) with the legal `type` values, and rejects other keys. The
+  tool description gives an example spec, and `list_component_types()` reports
+  the keys under `spec_keys`. The AI agents guide now states the shape and
+  notes that `span` is for the chat canvas only.
+
 ## 0.7.39 (2026-12-14)
 
 ### Added

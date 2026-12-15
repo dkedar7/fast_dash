@@ -1159,6 +1159,73 @@ REDACTED = "********"
 _SPEC_KEYS = frozenset({"name", "type", "label", "value", "props"})
 
 
+def _spec_item_schema() -> dict:
+    """JSON Schema for one ``set_form`` spec, as the tool advertises it (#439).
+
+    Without it the tool's input schema was ``{"items": {}}``, so an agent had
+    nothing in-protocol telling it the wrapper keys and guessed them (``id``,
+    ``component_type``) on its first call. Built per ``tools/list`` so the
+    ``type`` enum tracks :data:`fast_dash.dynamic.COMPONENT_REGISTRY`.
+    """
+    type_schema = {"type": "string",
+                   "description": ("Component type; list_component_types() "
+                                   "describes each one and its props.")}
+    types = _component_types()
+    if types:
+        type_schema["enum"] = types
+    return {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string",
+                     "description": ("Unique field id: the callback keyword "
+                                     "argument the value is passed as.")},
+            "type": type_schema,
+            "label": {"type": "string",
+                      "description": "Label shown on the field (default: from name)."},
+            "value": {"description": "Initial value."},
+            "default": {"description": "Alias for value (describe_app's key)."},
+            "props": {"type": "object",
+                      "description": ("Props of that type, e.g. a Slider's "
+                                      "min/max/step or a Select's data; "
+                                      "list_component_types(component_type=...)"
+                                      " gives allowed_props.")},
+        },
+        "required": ["name", "type"],
+        "additionalProperties": False,
+    }
+
+
+class _SpecList(list):
+    """``set_form``'s ``specs`` annotation: a plain list at runtime, but with
+    the spec-item schema in the tool's MCP ``inputSchema`` (#439).
+
+    Dash builds the schema with pydantic's ``TypeAdapter``. A TypedDict would
+    come out as a ``$ref`` into a ``$defs`` nested under the property, which
+    doesn't resolve against the root of ``inputSchema``, and ``Annotated``
+    metadata is dropped by ``typing.get_type_hints``. A class with its own
+    pydantic hooks keeps the schema inline and survives both.
+    """
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, source, handler):
+        from pydantic_core import core_schema
+        return core_schema.list_schema()
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, schema, handler):
+        return {"type": "array", "items": _spec_item_schema()}
+
+
+# What list_component_types reports about the spec wrapper itself (#439).
+_SPEC_KEYS_INFO = {
+    "required": ["name", "type"],
+    "optional": ["label", "value", "props"],
+    "aliases": {"default": "value"},
+    "example": {"name": "level", "type": "Slider",
+                "props": {"min": 0, "max": 10}},
+}
+
+
 def _is_password_component(comp) -> bool:
     return type(getattr(comp, "component", comp)).__name__ == "PasswordInput"
 
@@ -2467,8 +2534,14 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
 
     @mcp_enabled(name="set_form", expose_docstring=True)
     @_structured_errors
-    def set_form(specs: list) -> dict:
+    def set_form(specs: _SpecList) -> dict:
         """Replace the form on a DynamicDash app with a new spec list.
+
+        Each spec is ``{"name": ..., "type": ..., "label": ..., "value": ...,
+        "props": {...}}``; ``name`` and ``type`` are required, and any other
+        key is rejected. For example ``{"name": "level", "type": "Slider",
+        "props": {"min": 0, "max": 10}}``. list_component_types() gives the
+        legal types and each one's props.
 
         The DynamicDash drain re-renders the form live within ~500ms. Plain
         FastDash apps reject this tool.
@@ -2579,7 +2652,8 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         they never appear in describe_app and are never passed to the callback.
         ``common_props`` gives, per type, the props most specs need (a Slider's
         ``min``/``max``/``step``, a Select's ``data`` options), to put under a
-        spec's ``"props"``.
+        spec's ``"props"``. ``spec_keys`` gives the keys a ``set_form`` spec
+        itself takes, with an example spec.
 
         Pass ``component_type`` (e.g. ``"Slider"``) for that type alone:
         ``allowed_props`` is every prop it accepts (``set_form`` rejects any
@@ -2597,7 +2671,8 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         types = _component_types()
         return {"types": types, "display_only": sorted(_DISPLAY_ONLY),
                 "common_props": {t: component_type_info(t)["common_props"]
-                                 for t in types if t in COMMON_PROPS}}
+                                 for t in types if t in COMMON_PROPS},
+                "spec_keys": _SPEC_KEYS_INFO}
 
     @mcp_enabled(name="describe_app", expose_docstring=True)
     @_structured_errors
@@ -2690,7 +2765,9 @@ _FASTDASH_MCP_INSTRUCTIONS = (
     "output renders in the browser and the result is returned to you. An "
     "image output (a PIL image or matplotlib figure) also comes back as an "
     "image content block after the JSON, so you can see what the user sees.\n"
-    "  - set_form(specs) -- DynamicDash only: build the input form at runtime.\n\n"
+    "  - set_form(specs) -- DynamicDash only: build the input form at runtime. "
+    "Each spec is {name, type, label?, value?, props?}; "
+    "list_component_types() gives the types and their props.\n\n"
     "Values are validated against the contract describe_app() advertises, so you "
     "cannot set something the UI itself could not produce."
 )
