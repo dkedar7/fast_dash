@@ -1,6 +1,5 @@
 """#439: set_form's spec shape is discoverable in-protocol."""
 
-import jsonschema
 import pytest
 
 from fast_dash import DynamicDash, Graph, Markdown
@@ -38,21 +37,27 @@ def test_input_schema_describes_spec_items(client):
     assert items["properties"]["type"]["enum"] == sorted(COMPONENT_REGISTRY)
     # Inline: no $ref that would have to resolve against a nested $defs.
     assert "$ref" not in str(schema) and "$defs" not in str(schema)
-    jsonschema.Draft202012Validator.check_schema(schema)
 
 
-def test_schema_accepts_what_set_form_accepts(client):
+GOOD = {"specs": [{"name": "level", "type": "Slider",
+                   "props": {"min": 0, "max": 10}}]}
+# The issue's first-try guess.
+BAD = {"specs": [{"id": "c", "component_type": "Slider"}]}
+
+
+def test_tool_accepts_good_rejects_guess(client):
+    assert client.call("set_form", **GOOD)["ok"]
+    assert not client.call("set_form", **BAD)["ok"]
+
+
+def test_schema_validates_like_the_tool(client):
+    # jsonschema isn't a fast_dash dependency (some mcp releases pull it in).
+    jsonschema = pytest.importorskip("jsonschema")
     schema = _set_form_tool(client)["inputSchema"]
-    good = {"specs": [{"name": "level", "type": "Slider",
-                       "props": {"min": 0, "max": 10}}]}
-    jsonschema.validate(good, schema)
-    assert client.call("set_form", **good)["ok"]
-
-    # The issue's first-try guess: rejected by the schema and by the tool alike.
-    bad = {"specs": [{"id": "c", "component_type": "Slider"}]}
+    jsonschema.Draft202012Validator.check_schema(schema)
+    jsonschema.validate(GOOD, schema)
     with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate(bad, schema)
-    assert not client.call("set_form", **bad)["ok"]
+        jsonschema.validate(BAD, schema)
 
 
 def test_description_names_the_keys(client):
