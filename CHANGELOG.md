@@ -1,6 +1,6 @@
-# Release 0.7.39
+# Release 0.7.40
 
-## Unreleased
+## 0.7.40 (2026-12-15)
 
 ### Fixed
 - **`set_form`'s spec shape is discoverable over MCP** (#439). Its input
