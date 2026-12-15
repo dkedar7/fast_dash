@@ -515,7 +515,14 @@ form without remembering the spec it sent. From there, `set_inputs(...)` + `invo
 run it, validated against the very specs the form was built from: a value outside
 that slider's `0..10` is rejected exactly as it would be on a static app.
 
-To build a valid spec on the first call, ask `list_component_types()`. Its
+Each spec is `{"name", "type", "label", "value", "props"}`: `name` (the
+callback argument) and `type` are required, the rest optional, and any other
+key is rejected. `set_form`'s MCP input schema spells this out, so an agent
+sees it in `tools/list`, and `list_component_types()` repeats it under
+`spec_keys`. (`span` is for the chat canvas's `build_canvas` only; `set_form`
+doesn't take it.)
+
+To fill in `type` and `props`, ask `list_component_types()`. Its
 `common_props` gives each type's usual props (a Slider's `min`, `max`, `step`
 and `marks`; a Select's `data`), and `list_component_types(component_type="Slider")`
 lists every prop the type accepts (`allowed_props`), the ones `set_input` and
