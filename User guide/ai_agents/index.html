@@ -1370,7 +1370,13 @@ its current value — so a reconnecting (or second) agent can discover and drive
 form without remembering the spec it sent. From there, <code>set_inputs(...)</code> + <code>invoke()</code>
 run it, validated against the very specs the form was built from: a value outside
 that slider's <code>0..10</code> is rejected exactly as it would be on a static app.</p>
-<p>To build a valid spec on the first call, ask <code>list_component_types()</code>. Its
+<p>Each spec is <code>{"name", "type", "label", "value", "props"}</code>: <code>name</code> (the
+callback argument) and <code>type</code> are required, the rest optional, and any other
+key is rejected. <code>set_form</code>'s MCP input schema spells this out, so an agent
+sees it in <code>tools/list</code>, and <code>list_component_types()</code> repeats it under
+<code>spec_keys</code>. (<code>span</code> is for the chat canvas's <code>build_canvas</code> only; <code>set_form</code>
+doesn't take it.)</p>
+<p>To fill in <code>type</code> and <code>props</code>, ask <code>list_component_types()</code>. Its
 <code>common_props</code> gives each type's usual props (a Slider's <code>min</code>, <code>max</code>, <code>step</code>
 and <code>marks</code>; a Select's <code>data</code>), and <code>list_component_types(component_type="Slider")</code>
 lists every prop the type accepts (<code>allowed_props</code>), the ones <code>set_input</code> and
