@@ -3494,3 +3494,196 @@ def connect(url, *, timeout=30.0, headers=None):
             app.invoke(inputs={"n": 12})
     """
     return MCPClient(url, timeout=timeout, headers=headers)
+
+
+class AsyncMCPClient:
+    """Drive a running app's MCP tools from ``asyncio`` code (#442).
+
+    The async twin of :class:`MCPClient`: the same methods, as coroutines, so
+    a script written for ``connect()`` ports by adding ``await``::
+
+        from fast_dash import aconnect
+
+        async with aconnect("http://127.0.0.1:8080/mcp") as app:
+            await app.describe_app()
+            await app.invoke(inputs={"n": 12}, on_progress=print)
+
+    Each call runs :class:`MCPClient` in a worker thread, so the event loop
+    keeps running while the app answers, and the version-independent
+    transport is the one ``connect()`` uses (no ``mcp`` package). Calls on one
+    client run one at a time; open a second client to run two at once.
+    """
+
+    def __init__(self, url, *, timeout=30.0, headers=None):
+        self._args = (url, timeout, headers)
+        self._sync = None
+        self._lock = None
+        self._resource_uris = None
+
+    def __repr__(self):
+        url = self._sync.url if self._sync else self._args[0]
+        return f"AsyncMCPClient({url!r})"
+
+    async def _connect(self):
+        if self._sync is None:
+            import asyncio
+            url, timeout, headers = self._args
+            self._lock = asyncio.Lock()
+            self._sync = await asyncio.to_thread(
+                MCPClient, url, timeout=timeout, headers=headers)
+            try:
+                self._resource_uris = await asyncio.to_thread(
+                    lambda: self._sync.resources)
+            except MCPError:
+                self._resource_uris = None
+        return self
+
+    def __await__(self):
+        return self._connect().__await__()
+
+    async def __aenter__(self):
+        return await self._connect()
+
+    async def __aexit__(self, *exc):
+        await self.aclose()
+        return False
+
+    def _client(self):
+        if self._sync is None:
+            raise MCPError("not connected: use `async with aconnect(url) as app` "
+                           "or `app = await aconnect(url)`")
+        return self._sync
+
+    @property
+    def url(self):
+        return self._client().url
+
+    @property
+    def server_info(self):
+        return self._client().server_info
+
+    @property
+    def tools(self):
+        """The names of the tools the app serves."""
+        return self._client().tools
+
+    @property
+    def resources(self):
+        """The URIs of the resources the app serves (read at connect)."""
+        if self._resource_uris is None:
+            raise MCPError("the app did not list its resources")
+        return list(self._resource_uris)
+
+    async def _run(self, fn, cancellable=False):
+        """Run ``fn()``, a call on the sync client, in a thread, one at a time.
+
+        If the awaiting task is cancelled, the server is asked to cancel the
+        tool call (as on a timeout, #420), and the lock is held until the
+        thread is done, so the next call can't overlap it.
+        """
+        import asyncio
+        sync = self._client()
+        await self._lock.acquire()
+        # Under the lock, the next request id is this call's own.
+        cancel_id = sync._next_id + 1 if cancellable else None
+        task = asyncio.ensure_future(asyncio.to_thread(fn))
+        task.add_done_callback(lambda _t: self._lock.release())
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            if cancel_id is not None and not task.done():
+                body = json.dumps({
+                    "jsonrpc": "2.0", "method": "notifications/cancelled",
+                    "params": {"requestId": cancel_id,
+                               "reason": "client task cancelled"},
+                }).encode()
+                try:
+                    await asyncio.to_thread(sync._request, "POST", body)
+                except Exception:          # best effort
+                    pass
+            raise
+
+    async def call(self, name, *args, on_progress=None, **arguments):
+        """Call tool ``name`` and return its JSON result.
+
+        ``on_progress`` (``invoke`` only) gets each frame's text, in order, on
+        the event loop; it may be a plain function or a coroutine function.
+        All frames are delivered before the call returns.
+        """
+        import asyncio
+        sync = self._client()
+        if on_progress is None:
+            return await self._run(
+                functools.partial(sync.call, name, *args, **arguments),
+                cancellable=True)
+
+        loop = asyncio.get_running_loop()
+        frames = asyncio.Queue()
+        done = object()
+
+        async def deliver():
+            while True:
+                message = await frames.get()
+                if message is done:
+                    return
+                out = on_progress(message)
+                if asyncio.iscoroutine(out) or isinstance(out, asyncio.Future):
+                    await out
+
+        consumer = asyncio.ensure_future(deliver())
+        try:
+            result = await self._run(functools.partial(
+                sync.call, name, *args,
+                on_progress=lambda m: loop.call_soon_threadsafe(frames.put_nowait, m),
+                **arguments), cancellable=True)
+        except BaseException:
+            consumer.cancel()
+            raise
+        # The thread's last frames are queued before its result is: drain them.
+        frames.put_nowait(done)
+        await consumer
+        return result
+
+    async def read_resource(self, uri):
+        """Read resource ``uri``; see :meth:`MCPClient.read_resource`."""
+        return await self._run(functools.partial(self._client().read_resource, uri))
+
+    async def layout(self):
+        """The app's component tree: the ``dash://layout`` resource."""
+        return await self.read_resource("dash://layout")
+
+    async def components(self):
+        """Every component with an id and its Dash type: ``dash://components``."""
+        return await self.read_resource("dash://components")
+
+    def __getattr__(self, name):
+        sync = self.__dict__.get("_sync")
+        if (not name.startswith("_") and sync is not None
+                and name in sync.__dict__.get("_schemas", {})):
+            return functools.partial(self.call, name)
+        raise AttributeError(name)
+
+    def __dir__(self):
+        sync = self.__dict__.get("_sync")
+        names = set(sync._schemas) if sync is not None else set()
+        return sorted(set(super().__dir__()) | names)
+
+    async def aclose(self):
+        """End the MCP session on the server. Safe to call twice."""
+        if self._sync is not None:
+            import asyncio
+            async with self._lock:
+                await asyncio.to_thread(self._sync.close)
+
+
+def aconnect(url, *, timeout=30.0, headers=None):
+    """Connect to a running app's MCP endpoint from async code (#442).
+
+    Returns an :class:`AsyncMCPClient`; use it as ``async with aconnect(url)
+    as app:`` or ``app = await aconnect(url)`` (then ``await app.aclose()``)::
+
+        async with fast_dash.aconnect("http://127.0.0.1:8080/mcp") as app:
+            await app.invoke(inputs={"n": 12})
+    """
+    return AsyncMCPClient(url, timeout=timeout, headers=headers)
