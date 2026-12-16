@@ -1,6 +1,6 @@
-# Release 0.7.40
+# Release 0.7.41
 
-## Unreleased
+## 0.7.41 (2026-12-16)
 
 ### Added
 - **`aconnect()`, an async MCP client** (#442). `connect()` blocks its thread
