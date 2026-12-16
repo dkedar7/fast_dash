@@ -37,7 +37,7 @@ from fast_dash.fast_dash import FastDash, fastdash, update, notify
 from fast_dash.utils import Fastify, depends_on, from_step
 from fast_dash.agent_tools_config import RunPython
 from fast_dash.dynamic import DynamicDash, render_spec, COMPONENT_REGISTRY
-from fast_dash.mcp import MCPClient, connect
+from fast_dash.mcp import AsyncMCPClient, MCPClient, aconnect, connect
 from fast_dash.chat import (
     ChatContext,
     canvas_tool_specs,
@@ -107,5 +107,7 @@ __all__ = [
     "render_spec",
     "COMPONENT_REGISTRY",
     "connect",
+    "aconnect",
     "MCPClient",
+    "AsyncMCPClient",
 ]

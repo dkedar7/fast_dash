@@ -62,6 +62,7 @@ Limitations
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import collections
@@ -3370,7 +3371,7 @@ class MCPClient(_ToolClient):
 
     _client_name = "fast_dash.MCPClient"
 
-    def __init__(self, url, *, timeout=30.0, headers=None):
+    def __init__(self, url, *, timeout=30.0, headers=None, _connect=True):
         import urllib.parse
 
         parts = urllib.parse.urlsplit(url)
@@ -3386,7 +3387,11 @@ class MCPClient(_ToolClient):
             **(headers or {}),
         }
         self._session_id = None
-        self._start()
+        self._next_id = 0
+        self.server_info = None
+        self._schemas = {}
+        if _connect:
+            self._start()
 
     def __repr__(self):
         return f"MCPClient({self.url!r})"
@@ -3494,3 +3499,176 @@ def connect(url, *, timeout=30.0, headers=None):
             app.invoke(inputs={"n": 12})
     """
     return MCPClient(url, timeout=timeout, headers=headers)
+
+
+class AsyncMCPClient:
+    """Drive a running app's MCP tools asynchronously without blocking an event loop (#442).
+
+    Mirrors :class:`MCPClient` with ``async def`` methods and non-blocking
+    thread-offloaded streamable-HTTP calls, including live SSE ``on_progress``
+    dispatched on the running event loop for sync or async callbacks::
+
+        from fast_dash import aconnect
+
+        async with aconnect("http://127.0.0.1:8080/mcp") as app:
+            await app.describe_app()
+            await app.invoke(inputs={"n": 12})
+    """
+
+    _client_name = "fast_dash.AsyncMCPClient"
+
+    def __init__(self, url, *, timeout=30.0, headers=None):
+        self._sync = MCPClient(url, timeout=timeout, headers=headers, _connect=False)
+        self._sync._client_name = self._client_name
+        self._started = False
+
+    def __repr__(self):
+        return f"AsyncMCPClient({self._sync.url!r})"
+
+    @property
+    def url(self):
+        return self._sync.url
+
+    @property
+    def timeout(self):
+        return self._sync.timeout
+
+    @property
+    def server_info(self):
+        return self._sync.server_info
+
+    @property
+    def _session_id(self):
+        return self._sync._session_id
+
+    @property
+    def session_id(self):
+        """The active ``Mcp-Session-Id`` header negotiated with the server."""
+        return self._sync._session_id
+
+    @property
+    def tools(self):
+        """The names of the tools the app serves."""
+        return self._sync.tools
+
+    @property
+    def resources(self):
+        """The URIs of the resources the app serves, e.g. ``dash://layout``."""
+        return list(self._sync.__dict__.get("_resource_uris") or [])
+
+    async def _start(self):
+        def _init():
+            self._sync._start()
+            try:
+                self._sync.resources
+            except MCPError:
+                self._sync._resource_uris = []
+
+        await asyncio.to_thread(_init)
+        self._started = True
+        return self
+
+    async def _run_with_progress(self, fn, on_progress):
+        if on_progress is None:
+            return await asyncio.to_thread(fn, None)
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[Any] = asyncio.Queue()
+        done = object()
+
+        def _forward(msg):
+            loop.call_soon_threadsafe(queue.put_nowait, msg)
+
+        def _worker():
+            try:
+                return fn(_forward)
+            finally:
+                loop.call_soon_threadsafe(queue.put_nowait, done)
+
+        task = asyncio.create_task(asyncio.to_thread(_worker))
+        try:
+            while True:
+                item = await queue.get()
+                if item is done:
+                    break
+                res = on_progress(item)
+                if inspect.isawaitable(res):
+                    await res
+            return await task
+        except BaseException:
+            if not task.done():
+                task.cancel()
+            raise
+
+    async def rpc(self, method, params=None, on_progress=None):
+        """Send a raw JSON-RPC request through Fast Dash's shielded MCP session."""
+        return await self._run_with_progress(
+            lambda cb: self._sync._rpc(method, params, on_progress=cb),
+            on_progress,
+        )
+
+    async def call(self, name, *args, on_progress=None, **arguments):
+        """Call tool ``name`` asynchronously and return its :class:`MCPToolResult`."""
+        return await self._run_with_progress(
+            lambda cb: self._sync.call(name, *args, on_progress=cb, **arguments),
+            on_progress,
+        )
+
+    async def read_resource(self, uri):
+        """Read resource ``uri`` asynchronously and return its parsed content."""
+        return await asyncio.to_thread(self._sync.read_resource, uri)
+
+    async def layout(self):
+        """The app's component tree: the ``dash://layout`` resource."""
+        return await self.read_resource("dash://layout")
+
+    async def components(self):
+        """Every component with an id and its Dash type: ``dash://components``."""
+        return await self.read_resource("dash://components")
+
+    def __getattr__(self, name):
+        if not name.startswith("_") and name in self._sync.__dict__.get("_schemas", {}):
+            return functools.partial(self.call, name)
+        raise AttributeError(name)
+
+    def __dir__(self):
+        return sorted(set(super().__dir__()) | set(self._sync.__dict__.get("_schemas", {})))
+
+    async def close(self):
+        """End the MCP session on the server. Safe to call twice."""
+        await asyncio.to_thread(self._sync.close)
+
+    async def __aenter__(self):
+        if not self._started:
+            await self._start()
+        return self
+
+    async def __aexit__(self, *exc):
+        await self.close()
+        return False
+
+
+class _AsyncConnect:
+    """Awaitable and async context manager returned by :func:`aconnect`."""
+
+    def __init__(self, url, *, timeout=30.0, headers=None):
+        self._client = AsyncMCPClient(url, timeout=timeout, headers=headers)
+
+    def __await__(self):
+        return self._client._start().__await__()
+
+    async def __aenter__(self):
+        return await self._client.__aenter__()
+
+    async def __aexit__(self, *exc):
+        return await self._client.__aexit__(*exc)
+
+
+def aconnect(url, *, timeout=30.0, headers=None):
+    """Connect asynchronously to a running Fast Dash app's MCP endpoint (#442).
+
+    Usable either as an async context manager or via ``await``::
+
+        async with fast_dash.aconnect("http://127.0.0.1:8080/mcp") as app:
+            await app.invoke(inputs={"n": 12})
+    """
+    return _AsyncConnect(url, timeout=timeout, headers=headers)
