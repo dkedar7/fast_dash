@@ -1,5 +1,17 @@
 # Release 0.7.40
 
+## Unreleased
+
+### Added
+- **`aconnect()`, an async MCP client** (#442). `connect()` blocks its thread
+  for each call, so inside an event loop it stalled everything else, and the
+  docs sent async users to the raw `mcp` SDK, whose API changes between
+  releases. `async with fast_dash.aconnect(url) as app:` gives the same
+  methods as coroutines (`await app.invoke(...)`, `await app.layout()`), over
+  the same transport, with no `mcp` package needed. `on_progress` frames
+  arrive on the loop in order, and the callback may be a coroutine function.
+  Cancelling a call asks the server to stop it.
+
 ## 0.7.40 (2026-12-15)
 
 ### Fixed

@@ -440,7 +440,37 @@ for example an `Authorization` header for a proxy in front of the app, and
 between frames. On a timeout, the client asks the server to cancel the call
 (see [Stop a long run](#stop-a-long-run)) and raises `MCPError`.
 
-For async code, or to see the raw protocol, use the official
+#### From async code
+
+`connect()` blocks its thread while a call runs, which inside an event loop
+(an agent loop, a FastAPI service) stalls everything else. Use
+`fast_dash.aconnect()` there instead. It has the same methods and arguments,
+as coroutines, so code written for `connect()` ports by adding `await`:
+
+```python
+import asyncio
+from fast_dash import aconnect
+
+async def main():
+    async with aconnect("http://127.0.0.1:8080/mcp") as app:
+        print(app.tools)                                  # same as connect()
+        run = await app.invoke(inputs={"n": 12}, on_progress=print)
+        types = {c["id"]: c["type"] for c in await app.components()}
+
+asyncio.run(main())
+```
+
+Each call runs in a worker thread over the same transport as `connect()`, so
+the loop keeps running and no `mcp` package is needed. `on_progress` gets each
+frame on the loop, in order, before `invoke` returns, and may be a coroutine
+function. `app.tools` and `app.resources` are plain attributes; every tool,
+`read_resource()`, `layout()` and `components()` is awaited. Calls on one
+client run one at a time, so open a second client to run two at once.
+Cancelling a call (for example with `asyncio.wait_for`) asks the server to
+stop it, as a timeout does. `app = await aconnect(url)` works too; close it
+with `await app.aclose()`.
+
+To see the raw protocol, use the official
 [`mcp`](https://pypi.org/project/mcp/) client SDK (`pip install mcp`) and its
 streamable-HTTP client against the same URL. Its client API has changed
 between releases (the function name, what it yields and how it takes
