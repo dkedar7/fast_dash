@@ -476,6 +476,13 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#from-async-code" class="md-nav__link">
+    From async code
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#test-it-without-a-server" class="md-nav__link">
     Test it without a server
   </a>
@@ -851,6 +858,13 @@
   
     <nav class="md-nav" aria-label="Drive it from Python">
       <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#from-async-code" class="md-nav__link">
+    From async code
+  </a>
+  
+</li>
         
           <li class="md-nav__item">
   <a href="#test-it-without-a-server" class="md-nav__link">
@@ -1310,7 +1324,32 @@ for example an <code>Authorization</code> header for a proxy in front of the app
 <code>timeout=</code> (default 30 seconds) caps each call, or with <code>on_progress</code> the wait
 between frames. On a timeout, the client asks the server to cancel the call
 (see <a href="#stop-a-long-run">Stop a long run</a>) and raises <code>MCPError</code>.</p>
-<p>For async code, or to see the raw protocol, use the official
+<h4 id="from-async-code">From async code</h4>
+<p><code>connect()</code> blocks its thread while a call runs, which inside an event loop
+(an agent loop, a FastAPI service) stalls everything else. Use
+<code>fast_dash.aconnect()</code> there instead. It has the same methods and arguments,
+as coroutines, so code written for <code>connect()</code> ports by adding <code>await</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">fast_dash</span><span class="w"> </span><span class="kn">import</span> <span class="n">aconnect</span>
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">():</span>
+    <span class="k">async</span> <span class="k">with</span> <span class="n">aconnect</span><span class="p">(</span><span class="s2">&quot;http://127.0.0.1:8080/mcp&quot;</span><span class="p">)</span> <span class="k">as</span> <span class="n">app</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="n">app</span><span class="o">.</span><span class="n">tools</span><span class="p">)</span>                                  <span class="c1"># same as connect()</span>
+        <span class="n">run</span> <span class="o">=</span> <span class="k">await</span> <span class="n">app</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span><span class="n">inputs</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;n&quot;</span><span class="p">:</span> <span class="mi">12</span><span class="p">},</span> <span class="n">on_progress</span><span class="o">=</span><span class="nb">print</span><span class="p">)</span>
+        <span class="n">types</span> <span class="o">=</span> <span class="p">{</span><span class="n">c</span><span class="p">[</span><span class="s2">&quot;id&quot;</span><span class="p">]:</span> <span class="n">c</span><span class="p">[</span><span class="s2">&quot;type&quot;</span><span class="p">]</span> <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="k">await</span> <span class="n">app</span><span class="o">.</span><span class="n">components</span><span class="p">()}</span>
+
+<span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">main</span><span class="p">())</span>
+</code></pre></div>
+<p>Each call runs in a worker thread over the same transport as <code>connect()</code>, so
+the loop keeps running and no <code>mcp</code> package is needed. <code>on_progress</code> gets each
+frame on the loop, in order, before <code>invoke</code> returns, and may be a coroutine
+function. <code>app.tools</code> and <code>app.resources</code> are plain attributes; every tool,
+<code>read_resource()</code>, <code>layout()</code> and <code>components()</code> is awaited. Calls on one
+client run one at a time, so open a second client to run two at once.
+Cancelling a call (for example with <code>asyncio.wait_for</code>) asks the server to
+stop it, as a timeout does. <code>app = await aconnect(url)</code> works too; close it
+with <code>await app.aclose()</code>.</p>
+<p>To see the raw protocol, use the official
 <a href="https://pypi.org/project/mcp/"><code>mcp</code></a> client SDK (<code>pip install mcp</code>) and its
 streamable-HTTP client against the same URL. Its client API has changed
 between releases (the function name, what it yields and how it takes
