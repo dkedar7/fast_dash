@@ -1,6 +1,6 @@
-# Release 0.7.41
+# Release 0.7.42
 
-## Unreleased
+## 0.7.42 (2026-12-17)
 
 ### Added
 - **A cold DynamicDash tells the agent to build the form** (#446). Before any
