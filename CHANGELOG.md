@@ -1,5 +1,15 @@
 # Release 0.7.41
 
+## Unreleased
+
+### Added
+- **A cold DynamicDash tells the agent to build the form** (#446). Before any
+  form existed, `describe_app()` returned `"inputs": []` with nothing saying
+  why. The `placeholder=` hint went to the browser only. Now it adds a
+  `next_step` saying to call `set_form` (and where to find the types), plus
+  `placeholder` with the hint's text. Both go away once the form has an
+  input.
+
 ## 0.7.41 (2026-12-16)
 
 ### Added
