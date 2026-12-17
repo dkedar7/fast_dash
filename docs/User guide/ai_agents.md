@@ -529,7 +529,11 @@ app = DynamicDash(
 app.run(port=8052)                    # MCP is served at :8052/mcp
 ```
 
-The agent then calls, for example:
+Before there's a form, `describe_app()` returns `"inputs": []` with a
+`next_step` saying to call `set_form`, and a `placeholder` with the hint people
+see in its place. That way an agent that starts from `describe_app()` knows
+what to do first. Both keys go away once the form has an input. The agent
+then calls, for example:
 
 ```python
 set_form(specs=[

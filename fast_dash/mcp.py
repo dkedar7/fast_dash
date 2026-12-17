@@ -1549,6 +1549,21 @@ _NO_FORM = ("this DynamicDash app has no form yet: call set_form() to build one,
             "then set its inputs")
 
 
+_NO_FORM_NEXT_STEP = (
+    "This DynamicDash app has no form yet. Call set_form(specs) to build one "
+    "(list_component_types() gives the types, their props and spec_keys), "
+    "then describe_app() again to see its inputs.")
+
+
+def _form_display_text(state):
+    """The text of the form's display-only blocks (the ``placeholder=`` hint)."""
+    specs = getattr(state, "current_specs", None) or []
+    parts = [s.get("value") for s in specs
+             if s.get("type") in _DISPLAY_ONLY and isinstance(s.get("value"), str)
+             and s.get("value").strip()]
+    return "\n\n".join(parts)
+
+
 def _dynamic_kwargs(fd, snapshot, state):
     """Callback kwargs for a DynamicDash invoke: every field on the form.
 
@@ -2693,11 +2708,16 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         resource lists ids and Dash *widget* types only, and
         ``get_dash_component`` reflects the browser, not the agent's mirror, so
         neither shows agent-set values headlessly.)
+
+        On a DynamicDash app with no form yet, ``inputs`` is empty and
+        ``next_step`` says to call ``set_form``; ``placeholder`` carries any
+        hint the app shows people in place of the form.
         """
         snapshot = dict(state.inputs)
         # The same contract the validators enforce — static signature, or the
         # form an agent built with set_form (#144).
         inputs = _input_contract(fd, snapshot, state)
+        no_form = not inputs and _is_dynamic(fd)
         seen = {e["id"] for e in inputs}
         # Any extra mirror keys not in the contract (defensive; also the only
         # thing to report on a DynamicDash app with no form built yet). These
@@ -2711,7 +2731,7 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
                 entry["current_value"] = _jsonify_for_mcp(_redact(entry, v))
                 inputs.append(entry)
 
-        return {
+        out = {
             "title": getattr(fd, "title", None) or "",
             "doc": (getattr(fd.callback_fn, "__doc__", "") or "").strip(),
             "inputs": inputs,
@@ -2719,6 +2739,14 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
             # calling invoke() to find out (#152).
             "outputs": _describe_outputs(fd, state),
         }
+        if no_form:
+            # A cold DynamicDash: inputs is [] and the browser shows the
+            # placeholder, but nothing told an agent to build the form (#446).
+            out["next_step"] = _NO_FORM_NEXT_STEP
+            text = _form_display_text(state)
+            if text:
+                out["placeholder"] = text
+        return out
 
     # Mount the MCP routes on the Dash app (same port). Swap Dash's "stateless,
     # does NOT update the browser" handshake instructions for ours first (#173).
