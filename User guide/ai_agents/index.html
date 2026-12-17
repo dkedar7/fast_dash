@@ -1397,7 +1397,11 @@ materializes in the browser within ~500 ms of the call.</p>
 <span class="p">)</span>
 <span class="n">app</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">port</span><span class="o">=</span><span class="mi">8052</span><span class="p">)</span>                    <span class="c1"># MCP is served at :8052/mcp</span>
 </code></pre></div>
-<p>The agent then calls, for example:</p>
+<p>Before there's a form, <code>describe_app()</code> returns <code>"inputs": []</code> with a
+<code>next_step</code> saying to call <code>set_form</code>, and a <code>placeholder</code> with the hint people
+see in its place. That way an agent that starts from <code>describe_app()</code> knows
+what to do first. Both keys go away once the form has an input. The agent
+then calls, for example:</p>
 <div class="highlight"><pre><span></span><code><span class="n">set_form</span><span class="p">(</span><span class="n">specs</span><span class="o">=</span><span class="p">[</span>
     <span class="p">{</span><span class="s2">&quot;name&quot;</span><span class="p">:</span> <span class="s2">&quot;communication&quot;</span><span class="p">,</span> <span class="s2">&quot;type&quot;</span><span class="p">:</span> <span class="s2">&quot;Slider&quot;</span><span class="p">,</span> <span class="s2">&quot;props&quot;</span><span class="p">:</span> <span class="p">{</span><span class="s2">&quot;min&quot;</span><span class="p">:</span> <span class="mi">0</span><span class="p">,</span> <span class="s2">&quot;max&quot;</span><span class="p">:</span> <span class="mi">10</span><span class="p">}},</span>
     <span class="p">{</span><span class="s2">&quot;name&quot;</span><span class="p">:</span> <span class="s2">&quot;technical&quot;</span><span class="p">,</span>     <span class="s2">&quot;type&quot;</span><span class="p">:</span> <span class="s2">&quot;Slider&quot;</span><span class="p">,</span> <span class="s2">&quot;props&quot;</span><span class="p">:</span> <span class="p">{</span><span class="s2">&quot;min&quot;</span><span class="p">:</span> <span class="mi">0</span><span class="p">,</span> <span class="s2">&quot;max&quot;</span><span class="p">:</span> <span class="mi">10</span><span class="p">}},</span>
