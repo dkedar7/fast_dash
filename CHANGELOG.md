@@ -1,6 +1,6 @@
-# Release 0.7.42
+# Release 0.7.43
 
-## Unreleased
+## 0.7.43 (2026-12-18)
 
 ### Fixed
 - **`set_inputs` names the valid ids on a typo** (#449). For an unknown input
