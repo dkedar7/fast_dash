@@ -1,5 +1,13 @@
 # Release 0.7.42
 
+## Unreleased
+
+### Fixed
+- **`set_inputs` names the valid ids on a typo** (#449). For an unknown input
+  id, `set_input` and `invoke` returned `known_ids` but `set_inputs` didn't,
+  so an agent needed an extra `describe_app()` call to recover. It now
+  returns `known_ids` too.
+
 ## 0.7.42 (2026-12-17)
 
 ### Added
