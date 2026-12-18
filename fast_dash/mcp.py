@@ -2324,6 +2324,7 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         The argument is named ``inputs`` to match ``invoke(inputs=...)``.
         Atomic, like ``invoke``: if any value is rejected, nothing is set,
         ``ok`` is false, ``applied`` is empty and ``errors`` names each bad key.
+        An unknown key also returns ``known_ids``, the ids the app accepts.
         """
         snapshot = dict(state.inputs)
         entries = _contract_index(snapshot)
@@ -2345,7 +2346,11 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
             snapshot[k] = v
             staged[k] = v
         if errors:
-            return {"ok": False, "applied": {}, "errors": errors}
+            out = {"ok": False, "applied": {}, "errors": errors}
+            if entries and any(k not in entries for k in errors):
+                # As set_input and invoke do, so a typo self-corrects (#449).
+                out["known_ids"] = sorted(entries)
+            return out
         applied = {}
         for k, v in staged.items():
             state.inputs[k] = v
