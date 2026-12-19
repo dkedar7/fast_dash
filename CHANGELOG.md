@@ -1,5 +1,14 @@
 # Release 0.7.43
 
+## Unreleased
+
+### Fixed
+- **The build-time tuple warning covers single-output annotations** (#452).
+  `def f() -> str: return a, b` builds one output and fails on every run, but
+  only an unannotated function got the warning the README promises. It now
+  fires for any one-output callback whose last `return` is a literal tuple,
+  naming the annotation it found.
+
 ## 0.7.43 (2026-12-18)
 
 ### Fixed
