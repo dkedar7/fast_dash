@@ -1201,27 +1201,33 @@ def _check_return_arity(values, n_outputs, name="callback"):
 
 
 def _warn_unannotated_tuple_return(fn, n_outputs):
-    """Warn at construction when an unannotated callback returns a tuple (#417).
+    """Warn at construction when a one-output callback returns a tuple (#417).
 
-    Without a return annotation Fast Dash builds one output, so
-    ``return a, b`` would fail on every run. Only fires when the function's
-    last ``return`` is a literal tuple, so ``return result`` never warns.
+    A tuple fans out one value per output, so with one output ``return a, b``
+    fails on every run. That holds with no return annotation and with a
+    single-output one such as ``-> str`` alike (#452). Only fires when the
+    function's last ``return`` is a literal tuple, so ``return result`` never
+    warns.
     """
     if n_outputs != 1:
         return
-    if inspect.signature(fn).return_annotation is not inspect.Signature.empty:
-        return
     names = _infer_variable_names(fn)
-    if names and len(names) > 1:
-        name = getattr(fn, "__name__", "callback")
-        warnings.warn(
-            f"`{name}` returns {len(names)} values but has no return annotation, "
-            f"so Fast Dash built 1 output and every run will fail. Annotate the "
-            f"return type, e.g. `-> (str, int)`, or pass outputs= with "
-            f"{len(names)} components.",
-            UserWarning,
-            stacklevel=4,
-        )
+    if not names or len(names) < 2:
+        return
+    name = getattr(fn, "__name__", "callback")
+    annotation = inspect.signature(fn).return_annotation
+    if annotation is inspect.Signature.empty:
+        why = "has no return annotation"
+    else:
+        shown = getattr(annotation, "__name__", None) or str(annotation)
+        why = f"is annotated `-> {shown}`, a single output"
+    warnings.warn(
+        f"`{name}` returns {len(names)} values but {why}, so Fast Dash built "
+        f"1 output and every run will fail. Annotate the return type, e.g. "
+        f"`-> (str, int)`, or pass outputs= with {len(names)} components.",
+        UserWarning,
+        stacklevel=4,
+    )
 
 
 def _coerce_enum(value, component):
