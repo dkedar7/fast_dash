@@ -1,6 +1,6 @@
-# Release 0.7.43
+# Release 0.7.44
 
-## Unreleased
+## 0.7.44 (2026-12-19)
 
 ### Fixed
 - **The build-time tuple warning covers single-output annotations** (#452).
