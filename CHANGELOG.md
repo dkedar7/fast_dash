@@ -1,5 +1,13 @@
 # Release 0.7.44
 
+## Unreleased
+
+### Documentation
+- **Which public hosts an app's page needs** (#455). The deployment guide
+  lists them (jsdelivr for the theme CSS, the Iconify API for icons, Google
+  Fonts for Inter) and what breaks without each, for firewalled and
+  air-gapped deployments.
+
 ## 0.7.44 (2026-12-19)
 
 ### Fixed
