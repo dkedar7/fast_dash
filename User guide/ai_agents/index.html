@@ -1365,18 +1365,33 @@ errors included. Each tool is a method, and it returns the tool's JSON as a dict
     <span class="k">return</span> <span class="n">n</span>
 
 <span class="k">def</span><span class="w"> </span><span class="nf">test_agent_contract</span><span class="p">():</span>
-    <span class="n">client</span> <span class="o">=</span> <span class="n">FastDash</span><span class="p">(</span><span class="n">callback_fn</span><span class="o">=</span><span class="n">plot_bars</span><span class="p">,</span> <span class="n">mcp_server</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span><span class="o">.</span><span class="n">mcp_test_client</span><span class="p">()</span>
+    <span class="k">with</span> <span class="n">FastDash</span><span class="p">(</span><span class="n">callback_fn</span><span class="o">=</span><span class="n">plot_bars</span><span class="p">,</span> <span class="n">mcp_server</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span><span class="o">.</span><span class="n">mcp_test_client</span><span class="p">()</span> <span class="k">as</span> <span class="n">client</span><span class="p">:</span>
+        <span class="k">assert</span> <span class="p">[</span><span class="n">i</span><span class="p">[</span><span class="s2">&quot;id&quot;</span><span class="p">]</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="n">client</span><span class="o">.</span><span class="n">describe_app</span><span class="p">()[</span><span class="s2">&quot;inputs&quot;</span><span class="p">]]</span> <span class="o">==</span> <span class="p">[</span><span class="s2">&quot;n&quot;</span><span class="p">,</span> <span class="s2">&quot;color&quot;</span><span class="p">]</span>
+        <span class="k">assert</span> <span class="nb">list</span><span class="p">(</span><span class="n">client</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span><span class="n">inputs</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;n&quot;</span><span class="p">:</span> <span class="mi">12</span><span class="p">})[</span><span class="s2">&quot;outputs&quot;</span><span class="p">]</span><span class="o">.</span><span class="n">values</span><span class="p">())</span> <span class="o">==</span> <span class="p">[</span><span class="mi">12</span><span class="p">]</span>
 
-    <span class="k">assert</span> <span class="p">[</span><span class="n">i</span><span class="p">[</span><span class="s2">&quot;id&quot;</span><span class="p">]</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="n">client</span><span class="o">.</span><span class="n">describe_app</span><span class="p">()[</span><span class="s2">&quot;inputs&quot;</span><span class="p">]]</span> <span class="o">==</span> <span class="p">[</span><span class="s2">&quot;n&quot;</span><span class="p">,</span> <span class="s2">&quot;color&quot;</span><span class="p">]</span>
-    <span class="k">assert</span> <span class="nb">list</span><span class="p">(</span><span class="n">client</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span><span class="n">inputs</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;n&quot;</span><span class="p">:</span> <span class="mi">12</span><span class="p">})[</span><span class="s2">&quot;outputs&quot;</span><span class="p">]</span><span class="o">.</span><span class="n">values</span><span class="p">())</span> <span class="o">==</span> <span class="p">[</span><span class="mi">12</span><span class="p">]</span>
+        <span class="n">bad</span> <span class="o">=</span> <span class="n">client</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span><span class="n">inputs</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;n&quot;</span><span class="p">:</span> <span class="s2">&quot;twelve&quot;</span><span class="p">})</span>
+        <span class="k">assert</span> <span class="n">bad</span><span class="p">[</span><span class="s2">&quot;ok&quot;</span><span class="p">]</span> <span class="ow">is</span> <span class="kc">False</span> <span class="ow">and</span> <span class="s2">&quot;n&quot;</span> <span class="ow">in</span> <span class="n">bad</span><span class="p">[</span><span class="s2">&quot;errors&quot;</span><span class="p">]</span>
+</code></pre></div>
+<p>Only one MCP-enabled app can exist in a process at a time, because Dash's tool
+registry is process-wide. Closing the app's last test client, with <code>close()</code> or
+by leaving the <code>with</code> block, releases the app so the next test can build its
+own. Until then, building a second app with <code>mcp_server=True</code> raises
+<code>RuntimeError</code>. A released app is finished with MCP: build a new app for a new
+client. To share one setup across tests, use a fixture:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">pytest</span>
 
-    <span class="n">bad</span> <span class="o">=</span> <span class="n">client</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span><span class="n">inputs</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;n&quot;</span><span class="p">:</span> <span class="s2">&quot;twelve&quot;</span><span class="p">})</span>
-    <span class="k">assert</span> <span class="n">bad</span><span class="p">[</span><span class="s2">&quot;ok&quot;</span><span class="p">]</span> <span class="ow">is</span> <span class="kc">False</span> <span class="ow">and</span> <span class="s2">&quot;n&quot;</span> <span class="ow">in</span> <span class="n">bad</span><span class="p">[</span><span class="s2">&quot;errors&quot;</span><span class="p">]</span>
+<span class="nd">@pytest</span><span class="o">.</span><span class="n">fixture</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">client</span><span class="p">():</span>
+    <span class="k">with</span> <span class="n">FastDash</span><span class="p">(</span><span class="n">callback_fn</span><span class="o">=</span><span class="n">plot_bars</span><span class="p">,</span> <span class="n">mcp_server</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span><span class="o">.</span><span class="n">mcp_test_client</span><span class="p">()</span> <span class="k">as</span> <span class="n">c</span><span class="p">:</span>
+        <span class="k">yield</span> <span class="n">c</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">test_invoke</span><span class="p">(</span><span class="n">client</span><span class="p">):</span>
+    <span class="k">assert</span> <span class="n">client</span><span class="o">.</span><span class="n">invoke</span><span class="p">(</span><span class="n">inputs</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;n&quot;</span><span class="p">:</span> <span class="mi">3</span><span class="p">})[</span><span class="s2">&quot;ok&quot;</span><span class="p">]</span> <span class="ow">is</span> <span class="kc">True</span>
 </code></pre></div>
 <p>Arguments go by name or by position (<code>client.set_input("n", 3)</code>). An image
 output's PNG bytes are in the result's <code>.images</code>, and <code>client.tools</code> lists the
 tool names. The client works with both the Flask and FastAPI backends. The app
-needs <code>mcp_server=True</code>, and the one-MCP-app-per-process rule still applies.</p>
+needs <code>mcp_server=True</code>.</p>
 <p>It has the same methods as <code>connect()</code>, so a script written against one runs
 against the other.</p>
 <h2 id="agent-generated-uis-with-dynamicdash">Agent-generated UIs with DynamicDash</h2>
@@ -1514,7 +1529,8 @@ unhealthy and restart it. An app's own
 <p>Tokens are compared in constant time, but they travel in a header: serve over
 HTTPS (a TLS-terminating proxy or host) when the route is reachable off-box.</p>
 <ul>
-<li><strong>One MCP-enabled app per process</strong> (Dash's tool registry is process-global).</li>
+<li><strong>One MCP-enabled app per process</strong> (Dash's tool registry is process-global).
+  In tests, closing an app's last <code>mcp_test_client()</code> releases it.</li>
 <li><strong>Multi-function and steps modes</strong> skip the MCP surface.</li>
 <li>Chat <em>append</em> on the native-WebSocket streaming path is not yet ported (it
   replaces rather than appends).</li>
