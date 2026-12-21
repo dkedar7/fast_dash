@@ -490,19 +490,37 @@ def plot_bars(n: int = 5, color: str = "#1c7ed6") -> int:
     return n
 
 def test_agent_contract():
-    client = FastDash(callback_fn=plot_bars, mcp_server=True).mcp_test_client()
+    with FastDash(callback_fn=plot_bars, mcp_server=True).mcp_test_client() as client:
+        assert [i["id"] for i in client.describe_app()["inputs"]] == ["n", "color"]
+        assert list(client.invoke(inputs={"n": 12})["outputs"].values()) == [12]
 
-    assert [i["id"] for i in client.describe_app()["inputs"]] == ["n", "color"]
-    assert list(client.invoke(inputs={"n": 12})["outputs"].values()) == [12]
+        bad = client.invoke(inputs={"n": "twelve"})
+        assert bad["ok"] is False and "n" in bad["errors"]
+```
 
-    bad = client.invoke(inputs={"n": "twelve"})
-    assert bad["ok"] is False and "n" in bad["errors"]
+Only one MCP-enabled app can exist in a process at a time, because Dash's tool
+registry is process-wide. Closing the app's last test client, with `close()` or
+by leaving the `with` block, releases the app so the next test can build its
+own. Until then, building a second app with `mcp_server=True` raises
+`RuntimeError`. A released app is finished with MCP: build a new app for a new
+client. To share one setup across tests, use a fixture:
+
+```python
+import pytest
+
+@pytest.fixture
+def client():
+    with FastDash(callback_fn=plot_bars, mcp_server=True).mcp_test_client() as c:
+        yield c
+
+def test_invoke(client):
+    assert client.invoke(inputs={"n": 3})["ok"] is True
 ```
 
 Arguments go by name or by position (`client.set_input("n", 3)`). An image
 output's PNG bytes are in the result's `.images`, and `client.tools` lists the
 tool names. The client works with both the Flask and FastAPI backends. The app
-needs `mcp_server=True`, and the one-MCP-app-per-process rule still applies.
+needs `mcp_server=True`.
 
 It has the same methods as `connect()`, so a script written against one runs
 against the other.
@@ -648,6 +666,7 @@ Tokens are compared in constant time, but they travel in a header: serve over
 HTTPS (a TLS-terminating proxy or host) when the route is reachable off-box.
 
 - **One MCP-enabled app per process** (Dash's tool registry is process-global).
+  In tests, closing an app's last `mcp_test_client()` releases it.
 - **Multi-function and steps modes** skip the MCP surface.
 - Chat *append* on the native-WebSocket streaming path is not yet ported (it
   replaces rather than appends).

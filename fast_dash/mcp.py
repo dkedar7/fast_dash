@@ -85,7 +85,10 @@ _active_mcp_thread = None
 # Weakref to the app that owns this process's MCP tool registry. Dash keys that
 # registry by tool name process-globally, so only one fast_dash app can own it;
 # a second mount raises rather than silently repointing both endpoints (#171).
-# A weakref means a garbage-collected app releases the slot on its own.
+# The registry's tool closures keep the owner alive, so garbage collection never
+# frees the slot: an app gives it up only through ``_release_mcp`` (run when its
+# last ``mcp_test_client()`` closes, #457). The weakref just avoids pinning the
+# app once the slot is released.
 _mcp_owner = None
 
 # Addresses that keep the (unauthenticated) /mcp route on this machine.
@@ -2199,6 +2202,39 @@ def _register_chat_mcp_tools(fd, mcp_enabled) -> None:
         return {"ok": True, "content": result["content"], "frames": safe_frames}
 
 
+def _dash_tool_registry() -> dict:
+    """Dash's process-global ``{tool name: registration}`` dict, or ``{}``."""
+    try:
+        from dash.mcp._decorator import MCP_DECORATED_FUNCTIONS
+    except ImportError:
+        return {}
+    return MCP_DECORATED_FUNCTIONS
+
+
+def _release_mcp(fd) -> bool:
+    """Give up ``fd``'s claim on this process's MCP tool registry (#457).
+
+    Removes the tools ``fd`` registered (only those, and only if no other app
+    has replaced them) and frees the ownership slot, so the next app built
+    with ``mcp_server=True`` can mount. ``fd`` is marked released: its own
+    ``/mcp`` is done, since a later request there could otherwise pick up the
+    next app's tools. Returns whether ``fd`` was the owner.
+    """
+    global _mcp_owner
+    owner = _mcp_owner() if _mcp_owner is not None else None
+    if owner is not fd:
+        return False
+    registry = _dash_tool_registry()
+    for name, fn in (getattr(fd, "_mcp_tools", None) or {}).items():
+        entry = registry.get(name)
+        if entry is not None and entry.get("fn") is fn:
+            del registry[name]
+    fd._mcp_tools = {}
+    fd._mcp_released = True
+    _mcp_owner = None
+    return True
+
+
 def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
     """Mount Dash's native MCP server on ``fd.app`` and register fast_dash tools.
 
@@ -2206,7 +2242,21 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
     components, ``get_dash_component``) to Dash and registers fast_dash's
     stateful "drive the app" tools on top via ``mcp_enabled``.
     """
-    enable_mcp_server, configure_mcp_server, mcp_enabled = _ensure_dash_mcp()
+    enable_mcp_server, configure_mcp_server, dash_mcp_enabled = _ensure_dash_mcp()
+
+    def mcp_enabled(*, name, **kwargs):
+        # Record each tool this app puts in Dash's process-global registry, so
+        # ``_release_mcp`` can take back exactly these and nothing else (#457).
+        register = dash_mcp_enabled(name=name, **kwargs)
+
+        def wrap(fn):
+            out = register(fn)
+            entry = _dash_tool_registry().get(name)
+            if entry is not None:
+                fd._mcp_tools[name] = entry.get("fn")
+            return out
+
+        return wrap
 
     from fast_dash.utils import _jsonify_for_mcp, _output_for_mcp, _summarize_for_history
 
@@ -2233,10 +2283,13 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
             "MCP tool registry is process-global, so mounting a second one would "
             "silently repoint BOTH /mcp endpoints at this app and an agent "
             "driving the first app would run this app's callback instead. Run one "
-            "MCP-enabled app per process."
+            "MCP-enabled app per process. In tests, close the earlier app's "
+            "mcp_test_client() (client.close(), or use it in a with block) to "
+            "release it."
         )
     _mcp_owner = weakref.ref(fd)
     fd._mcp_mounted = True
+    fd._mcp_tools = {}
 
     # Delegate the introspection surface to Dash; hide the noisy internal Dash
     # callbacks (process_input, toggle_sidebar, ...). fast_dash's `invoke` tool
@@ -3300,9 +3353,11 @@ class MCPTestClient(_ToolClient):
         result = client.invoke()          # {"ok": True, "outputs": {...}, ...}
 
     Get one from ``app.mcp_test_client()`` on an app built with
-    ``mcp_server=True``. Dash's MCP tool registry is process-wide, so the
-    one-MCP-app-per-process rule still holds. To drive an app running in
-    another process, use ``fast_dash.connect(url)``: same methods, real HTTP.
+    ``mcp_server=True``. Dash's MCP tool registry is process-wide, so only one
+    MCP-enabled app may exist at a time. Closing the app's last open test
+    client (``close()``, or leaving a ``with`` block) releases the app, so the
+    next test can build its own (#457). To drive an app running in another
+    process, use ``fast_dash.connect(url)``: same methods, real HTTP.
     """
 
     def __init__(self, fd, headers=None):
@@ -3310,7 +3365,14 @@ class MCPTestClient(_ToolClient):
             raise RuntimeError(
                 "mcp_test_client() needs an app built with mcp_server=True."
             )
+        if getattr(fd, "_mcp_released", False):
+            raise RuntimeError(
+                "This app's MCP surface was released when its last "
+                "mcp_test_client() closed. Build a new app for a new client."
+            )
+        self._closed = False
         self._fd = fd
+        fd._mcp_open_clients = getattr(fd, "_mcp_open_clients", 0) + 1
         self._headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
@@ -3323,7 +3385,26 @@ class MCPTestClient(_ToolClient):
         self._headers.update(headers or {})
         if not getattr(fd, "_backend", None):
             self._http = fd.app.server.test_client()
-        self._start()
+        try:
+            self._start()
+        except BaseException:
+            # A client that never connected (e.g. a refused token) only
+            # gives back its count; it doesn't release the app.
+            self._closed = True
+            fd._mcp_open_clients -= 1
+            raise
+
+    def close(self):
+        """Close this client. Closing the app's last open test client
+        releases the app's MCP surface, so another app can be built with
+        ``mcp_server=True`` in this process (#457). Safe to call twice."""
+        if self._closed:
+            return
+        self._closed = True
+        fd = self._fd
+        fd._mcp_open_clients = max(getattr(fd, "_mcp_open_clients", 1) - 1, 0)
+        if not fd._mcp_open_clients:
+            _release_mcp(fd)
 
     def _post(self, body, on_line=None):
         status, content_type, data = (
