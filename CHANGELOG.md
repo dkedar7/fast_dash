@@ -1,6 +1,6 @@
-# Release 0.7.44
+# Release 0.7.45
 
-## Unreleased
+## 0.7.45 (2026-12-21)
 
 ### Fixed
 - **Each test can build its own `mcp_test_client()` app** (#457). Only one
