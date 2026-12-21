@@ -1,5 +1,17 @@
 # Release 0.7.44
 
+## Unreleased
+
+### Fixed
+- **Each test can build its own `mcp_test_client()` app** (#457). Only one
+  MCP-enabled app may exist per process, and nothing ever released it: the
+  weakref meant to free the slot on garbage collection never fired, because
+  Dash's tool registry keeps the app alive. A second test that built an app
+  raised `RuntimeError`. Closing an app's last test client (`close()` or
+  leaving a `with` block) now removes that app's tools from the registry and
+  frees the slot. The `RuntimeError` says how, and the testing docs show the
+  `with` form and a pytest fixture.
+
 ## 0.7.44 (2026-12-19)
 
 ### Fixed
