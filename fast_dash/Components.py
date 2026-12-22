@@ -1931,7 +1931,7 @@ def _get_output_components(_hint_type):
             component = Image
 
         elif issubclass(_hint_type, pd.DataFrame):
-            component = Table
+            component = _table()
 
         elif issubclass(_hint_type, go.Figure):
             # A real ``go.Figure`` *type* annotation (no ``from __future__ import
@@ -2270,31 +2270,52 @@ Download = Fastify(
     tag="Download",
 )
 
-Table = Fastify(
-    dash.dash_table.DataTable(
-        page_size=100,
-        page_action="native",
-        sort_action="native",
-        style_header={
-            "backgroundColor": "white",
-            "fontWeight": "bold",
-            "color": "black",
-            "textAlign": "center",
-            "border": "1px solid #f0f0f0",
-            "fontFamily": '"News Cycle","Arial Narrow Bold",sans-serif',
-        },
-        style_cell={
-            "backgroundColor": "white",
-            "color": "black",
-            "textAlign": "center",
-            "border": "1px solid #f0f0f0",
-            "fontFamily": '"News Cycle","Arial Narrow Bold",sans-serif',
-        },
-        style_table={
-            "border": "1px solid #f0f0f0",
-            "overflowY": "auto",
-            "fontFamily": '"News Cycle","Arial Narrow Bold",sans-serif',
-        },
-    ),
-    "data",
-)
+def _build_table():
+    return Fastify(
+        dash.dash_table.DataTable(
+            page_size=100,
+            page_action="native",
+            sort_action="native",
+            style_header={
+                "backgroundColor": "white",
+                "fontWeight": "bold",
+                "color": "black",
+                "textAlign": "center",
+                "border": "1px solid #f0f0f0",
+                "fontFamily": '"News Cycle","Arial Narrow Bold",sans-serif',
+            },
+            style_cell={
+                "backgroundColor": "white",
+                "color": "black",
+                "textAlign": "center",
+                "border": "1px solid #f0f0f0",
+                "fontFamily": '"News Cycle","Arial Narrow Bold",sans-serif',
+            },
+            style_table={
+                "border": "1px solid #f0f0f0",
+                "overflowY": "auto",
+                "fontFamily": '"News Cycle","Arial Narrow Bold",sans-serif',
+            },
+        ),
+        "data",
+    )
+
+
+def _table():
+    """The ``Table`` output, built on first use (#460).
+
+    ``dash_table.DataTable`` is deprecated in Dash and warns when created, so
+    building it at import made every ``import fast_dash`` warn, and would
+    break the import outright once Dash removes it. Only apps that render a
+    table now build one.
+    """
+    table = globals().get("Table")
+    if table is None:
+        table = globals()["Table"] = _build_table()
+    return table
+
+
+def __getattr__(name):
+    if name == "Table":
+        return _table()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

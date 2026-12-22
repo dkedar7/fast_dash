@@ -42,8 +42,8 @@ from fast_dash.Components import (
     PasswordInput,
     Slider,
     Switch,
-    Table,
     Text,
+    _table,
     TextArea,
     Upload,
     UploadImage,
@@ -99,12 +99,37 @@ COMPONENT_REGISTRY: dict[str, Any] = {
 # (charts, tables, images, text) — not an input form. Kept deliberately
 # display-only: assistant-built input widgets would be inert (nothing reads them
 # back), so the canvas advertises only components that render output.
-CANVAS_COMPONENT_REGISTRY: dict[str, Any] = {
+class _LazyRegistry(dict):
+    """A registry whose ``_Lazy`` values are built on first read (#460)."""
+
+    def __getitem__(self, key):
+        value = super().__getitem__(key)
+        if isinstance(value, _Lazy):
+            value = value.build()
+            super().__setitem__(key, value)
+        return value
+
+    def get(self, key, default=None):
+        return self[key] if key in self else default
+
+    def values(self):
+        return [self[k] for k in self]
+
+    def items(self):
+        return [(k, self[k]) for k in self]
+
+
+class _Lazy:
+    def __init__(self, build):
+        self.build = build
+
+
+CANVAS_COMPONENT_REGISTRY: dict[str, Any] = _LazyRegistry({
     "Graph": Graph,
-    "Table": Table,
+    "Table": _Lazy(_table),
     "Image": Image,
     "Markdown": Markdown,
-}
+})
 
 
 def _humanize(name: str) -> str:
