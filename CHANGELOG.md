@@ -1,6 +1,6 @@
-# Release 0.7.45
+# Release 0.7.46
 
-## Unreleased
+## 0.7.46 (2026-12-22)
 
 ### Fixed
 - **`import fast_dash` no longer warns about `DataTable`** (#460). The `Table`
