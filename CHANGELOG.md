@@ -1,5 +1,15 @@
 # Release 0.7.45
 
+## Unreleased
+
+### Fixed
+- **`import fast_dash` no longer warns about `DataTable`** (#460). The `Table`
+  output was built at import, so every import showed Dash's
+  `dash_table.DataTable` deprecation warning (visible in Jupyter and pytest),
+  even in apps with no table. A future Dash that removes `DataTable` would
+  also have broken the import. `Table` is now built the first time an app
+  uses it.
+
 ## 0.7.45 (2026-12-21)
 
 ### Fixed
