@@ -132,6 +132,25 @@ You will be asked to choose a few different settings for your deployment. Read G
 
 That's it! Google Cloud will build your app inside a Docker container and display the URL once it's ready. The entire operation can take upto five minutes for simple applications. The build time highly depends on the complexity of your app and the number of dependencies.
 
+## Networks without internet access
+
+The browser loading a Fast Dash app fetches some of the app's look from
+public hosts. The app's own server needs none of them, so a firewalled,
+intranet or air-gapped deployment still starts and answers HTTP 200, but the
+page looks broken and nothing logs a warning:
+
+| Host | What it serves | Without it |
+|---|---|---|
+| `cdn.jsdelivr.net` | The theme's CSS (Bootswatch; `theme=`, default `JOURNAL`) | The page is unstyled |
+| `api.iconify.design`, with `api.simplesvg.com` and `api.unisvg.com` as fallbacks | Icons: theme toggle, inputs and sidebar toggles, footer links, chat send and stop | Icons are blank |
+| `fonts.googleapis.com`, `fonts.gstatic.com` | The Inter font | The system font is used instead; nothing breaks |
+
+Fast Dash has no self-hosted mode yet ([#455](https://github.com/dkedar7/fast_dash/issues/455)).
+Until it does, make sure browsers that open the app can reach those hosts,
+for example by allowing them through the proxy. The requests come from the
+user's browser, not from the server, so it's the users' network that needs
+access, wherever the app runs.
+
 ## Streaming and chat apps
 
 Apps built with `stream=True` or `chat=` push each update to the browser
