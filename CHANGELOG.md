@@ -1,6 +1,6 @@
-# Release 0.7.47
+# Release 0.7.48
 
-## Unreleased
+## 0.7.48 (2026-12-24)
 
 ### Added
 - **`pd.DataFrame` as an input type** (#466). `def report(df: pd.DataFrame)`
