@@ -1456,7 +1456,15 @@ def _first_option(options):
         return None
 
 
-def _get_component_from_input(hint, default_value=None):
+def _unknown_hint_message(hint, name):
+    """The "assuming text" warning, naming the parameter and its type (#466)."""
+    shown = getattr(hint, "__name__", None) or repr(hint)
+    where = f"parameter {name!r} (type {shown})" if name else f"type {shown}"
+    return (f"Unknown or unsupported hint for {where}. Assuming text. For a "
+            "file, annotate it as Upload; for a CSV, as pd.DataFrame.")
+
+
+def _get_component_from_input(hint, default_value=None, name=None):
     """
     Get FastComponent to represent the given input.
 
@@ -1516,6 +1524,14 @@ def _get_component_from_input(hint, default_value=None):
         _is_pil = False
     if _is_pil:
         _hint_type = "Image"
+
+    # A DataFrame hint (or default) is a CSV upload the callback gets parsed (#466).
+    try:
+        _is_df = issubclass(hint, pd.DataFrame)
+    except TypeError:
+        _is_df = False
+    if _is_df or isinstance(default_value, pd.DataFrame):
+        _hint_type = "DataFrame"
 
     # If the default is a PIL Image
     if isinstance(default_value, PIL.Image.Image):
@@ -1703,6 +1719,29 @@ def _get_component_from_input(hint, default_value=None):
         else:
             component = Fastify(dmc.Switch(), "checked", tag=_hint_type)
 
+    elif _hint_type == "DataFrame":
+        from fast_dash.utils import _df_to_csv_uri
+
+        upload_kwargs = {}
+        if isinstance(default_value, pd.DataFrame):
+            upload_kwargs["contents"] = _df_to_csv_uri(default_value)
+        component = Fastify(
+            component=dcc.Upload(
+                children=html.Div("Click to upload a CSV file"),
+                accept=".csv,text/csv",
+                style={
+                    "lineHeight": "60px",
+                    "borderWidth": "1px",
+                    "borderStyle": "dashed",
+                    "borderRadius": "5px",
+                    "textAlign": "center",
+                },
+                **upload_kwargs,
+            ),
+            component_property="contents",
+            tag="DataFrame",
+        )
+
     elif _hint_type == "Image":
         if _default_value_type == "Image":
             acknowledge_image_component = Fastify(
@@ -1868,11 +1907,11 @@ def _get_component_from_input(hint, default_value=None):
                 )
 
             else:
-                warnings.warn("Unknown or unsupported hint. Assuming text.")
+                warnings.warn(_unknown_hint_message(hint, name))
                 component = Text
 
         else:
-            warnings.warn("Unknown or unsupported hint. Assuming text.")
+            warnings.warn(_unknown_hint_message(hint, name))
             component = Text
 
     return component
@@ -2000,7 +2039,7 @@ def _infer_input_components(func):
             component._depends_on_resolver = dep.resolver
             components.append(component)
         else:
-            component = _get_component_from_input(hint, default)
+            component = _get_component_from_input(hint, default, name=name)
             components.append(component)
 
     return components

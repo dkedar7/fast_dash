@@ -1327,6 +1327,9 @@ def _transform_inputs(inputs, tags, components=None):
         elif tag == "Image":
             transformed_inputs.append(_b64_to_pil(inp))
 
+        elif tag == "DataFrame":                                    # #466
+            transformed_inputs.append(_csv_uri_to_df(inp, getattr(comp, "id", None)))
+
         elif tag == "Enum":
             transformed_inputs.append(_coerce_enum(inp, comp))
 
@@ -1792,3 +1795,27 @@ def _register_upload_labels(app, inputs_with_ids):
                 dash.Input(input_.id, "filename"),
                 dash.State(input_.id, "contents"),
             )
+
+
+def _df_to_csv_uri(df):
+    """A DataFrame as the CSV data URI an upload widget holds (#466)."""
+    data = df.to_csv(index=False).encode("utf-8")
+    return "data:text/csv;base64," + base64.b64encode(data).decode("ascii")
+
+
+def _csv_uri_to_df(value, name=None):
+    """Parse an uploaded CSV (a ``data:...;base64,...`` URI) into a DataFrame.
+
+    Raises ``ValueError`` naming the input when it isn't a CSV upload, so the
+    user sees why before their function runs (#466).
+    """
+    where = f"Input {name!r}: " if name else ""
+    head, sep, payload = value.partition(",") if isinstance(value, str) else ("", "", "")
+    if not (sep and head.startswith("data:") and head.endswith(";base64")):
+        raise ValueError(f"{where}expected an uploaded CSV file "
+                         "(a data:<mime>;base64,... URI).")
+    try:
+        return pd.read_csv(BytesIO(base64.b64decode(payload)))
+    except Exception as e:  # noqa: BLE001 - any parse failure is the user's file
+        raise ValueError(f"{where}could not read the file as CSV ({e}).") from None
+

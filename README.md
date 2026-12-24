@@ -155,6 +155,7 @@ Inputs (parameter type → UI component):
 | `datetime.date` | Date picker |
 | `datetime.datetime` | Date-and-time picker |
 | `PIL.Image.Image` | Image upload |
+| `pd.DataFrame` | CSV upload; your function gets a DataFrame |
 | `Literal["a", "b"]` | Single-select dropdown |
 | `enum.Enum` subclass | Single-select dropdown |
 | `Annotated[int, range(0, 100)]` | Slider |

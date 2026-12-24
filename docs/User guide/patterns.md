@@ -40,6 +40,7 @@ Here are some examples:
 | Bounded number | `int` or `float` | A `range(start, stop, step)`. Like Python's `range`, `stop` is excluded: `range(0, 10)` gives a slider from 0 to 9 | `def enter_score(score: int = range(0, 10))` or `def enter_score(score: float = list(np.arange(0, 10, 0.1)))` |
 <b>Images and documents<b>
 | Image | `PIL.Image.Image` | Blank or default image (PIL format) | `def upload_image(image: PIL.Image.Image)` |
+| CSV file, as a table | `pd.DataFrame` | Blank or a default DataFrame | `def summarize(df: pd.DataFrame)` |
 | Any document | Built-in component `Upload` | Blank | `def upload_doc(doc: Upload)`. `doc` is a `data:<mime>;base64,...` string; see [below](#reading-an-uploaded-file) |
 <b>Dates<b>
 | Single date | `datetime.date` or `datetime.datetime` | Blank or default date | `def set_date(date: datetime.date = datetime.date(2023, 1, 1))` |
@@ -75,6 +76,21 @@ FastDash(callback_fn=total).run()
 
 For a text file, `data.decode("utf-8")` gives the text. Before a file is
 chosen, the value is `None`.
+
+For a CSV you don't need to decode anything: annotate the parameter as
+`pd.DataFrame`. The input becomes a CSV upload and your function gets the
+parsed DataFrame. A file that doesn't parse as CSV is reported as an input
+error before your function runs.
+
+```python
+import pandas as pd
+from fast_dash import FastDash
+
+def summarize(df: pd.DataFrame) -> pd.DataFrame:
+    return df.describe()
+
+FastDash(callback_fn=summarize).run()
+```
 
 ## 2. Setting output components
 

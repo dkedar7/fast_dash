@@ -856,6 +856,10 @@ def _coerce_for_callback(fd, kwargs):
                 kwargs[key] = _b64_to_pil(value)
             except Exception:             # noqa: BLE001 - leave odd values alone
                 pass
+        elif tag == "DataFrame":          # validated as CSV already (#466)
+            from fast_dash.utils import _csv_uri_to_df
+
+            kwargs[key] = _csv_uri_to_df(value, key)
     return kwargs
 
 
@@ -1397,7 +1401,8 @@ def _type_error(entry, value):
             return (f"expected a color such as '#1c7ed6' (hex, rgb(), hsl() or "
                     f"a CSS color name), got {value!r}")                         # #423
         if tag in ("Upload", "UploadImage") and value:
-            return _upload_error(tag, value)                                      # #326
+            return _upload_error(tag, value,
+                                 csv=entry.get("parsed_as") == "DataFrame")      # #326, #466
     elif jtype == "array":
         if not isinstance(value, (list, tuple)):
             return f"expected an array, got {type(value).__name__} ({value!r})"
@@ -1440,7 +1445,7 @@ def _is_color(value):
         return False
 
 
-def _upload_error(tag, value):
+def _upload_error(tag, value, csv=False):
     """Why a string isn't what an upload widget emits, else None (#326).
 
     dcc.Upload hands the callback a ``data:<mime>;base64,<payload>`` URI, and an
@@ -1466,6 +1471,15 @@ def _upload_error(tag, value):
                 img.verify()
         except Exception:        # noqa: BLE001 - any failure means "not an image"
             return "expected an image (data:image/...;base64,...), got data that isn't one"
+    if csv:
+        import io
+
+        import pandas as pd
+
+        try:
+            pd.read_csv(io.BytesIO(data))
+        except Exception as e:   # noqa: BLE001 - any parse failure means "not a CSV"
+            return f"expected a CSV file (data:text/csv;base64,...), but it doesn't parse as CSV: {e}"
     return None
 
 
@@ -1726,6 +1740,8 @@ def _describe_static_inputs(fd, snapshot):
             # A component-class hint (`level: Slider = 3`) or no hint at all says
             # nothing about the value's JSON type -- the widget does (#198, #218).
             jtype = _spec_json_type(tag)
+        if d["tag"] == "DataFrame":
+            jtype = "string"                # a CSV upload's data URI (#466)
         entry = {
             "id": cid,
             "tag": tag,
@@ -1736,6 +1752,10 @@ def _describe_static_inputs(fd, snapshot):
             "required": p is not None and p.default is inspect.Parameter.empty
             and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD),
         }
+        if d["tag"] == "DataFrame":
+            # The callback gets a DataFrame parsed from the uploaded CSV (#466).
+            entry["accepts"] = "text/csv"
+            entry["parsed_as"] = "DataFrame"
         entry["default"] = _jsonify_for_mcp(_redact(entry, default))
         entry["current_value"] = _jsonify_for_mcp(_redact(entry, cur))
         bounds = _component_bounds(components.get(cid))
