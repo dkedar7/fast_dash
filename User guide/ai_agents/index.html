@@ -1195,7 +1195,9 @@ A value outside a dropdown's <code>options</code>, outside a Slider's <code>min<
 wrong type (a string for a number, a string for a switch) is rejected with an
 error naming the constraint. An upload takes what the browser sends, a
 <code>data:&lt;mime&gt;;base64,...</code> URI, and an <code>UploadImage</code> only one that decodes to an
-image. A <code>ColorInput</code> takes a color: hex (<code>#1c7ed6</code>), <code>rgb()</code>/<code>rgba()</code>,
+image. A <code>pd.DataFrame</code> input is an <code>Upload</code> with <code>"accepts": "text/csv"</code> and
+<code>"parsed_as": "DataFrame"</code>: it takes a CSV data URI that parses, and the callback
+gets the DataFrame. A <code>ColorInput</code> takes a color: hex (<code>#1c7ed6</code>), <code>rgb()</code>/<code>rgba()</code>,
 <code>hsl()</code>/<code>hsla()</code> or a CSS color name. The widget resets anything else, so
 <code>"not-a-color"</code> is rejected. <code>invoke</code> and <code>set_inputs</code> are atomic: one bad value rejects the
 whole call without changing anything. <code>set_inputs</code> then returns

@@ -988,6 +988,12 @@ you, the innovator, write as less UI development code as possible. </p>
 <td><code>def upload_image(image: PIL.Image.Image)</code></td>
 </tr>
 <tr>
+<td>CSV file, as a table</td>
+<td><code>pd.DataFrame</code></td>
+<td>Blank or a default DataFrame</td>
+<td><code>def summarize(df: pd.DataFrame)</code></td>
+</tr>
+<tr>
 <td>Any document</td>
 <td>Built-in component <code>Upload</code></td>
 <td>Blank</td>
@@ -1073,6 +1079,18 @@ it. Decode the part after the comma to get the bytes:</p>
 </code></pre></div>
 <p>For a text file, <code>data.decode("utf-8")</code> gives the text. Before a file is
 chosen, the value is <code>None</code>.</p>
+<p>For a CSV you don't need to decode anything: annotate the parameter as
+<code>pd.DataFrame</code>. The input becomes a CSV upload and your function gets the
+parsed DataFrame. A file that doesn't parse as CSV is reported as an input
+error before your function runs.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">fast_dash</span><span class="w"> </span><span class="kn">import</span> <span class="n">FastDash</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">summarize</span><span class="p">(</span><span class="n">df</span><span class="p">:</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">:</span>
+    <span class="k">return</span> <span class="n">df</span><span class="o">.</span><span class="n">describe</span><span class="p">()</span>
+
+<span class="n">FastDash</span><span class="p">(</span><span class="n">callback_fn</span><span class="o">=</span><span class="n">summarize</span><span class="p">)</span><span class="o">.</span><span class="n">run</span><span class="p">()</span>
+</code></pre></div>
 <h2 id="2-setting-output-components">2. Setting output components</h2>
 <p>We've seen that we can set the desired input component by choosing a specific combination of input type hints and default values.
 Setting output components works similar to that.</p>
