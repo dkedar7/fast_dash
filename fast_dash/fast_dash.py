@@ -1476,13 +1476,13 @@ class FastDash(ChatAppMixin):
             user_input_vals = list(input_values[
                 input_offset:input_offset + len(sd["inputs_with_ids"])
             ])
-            user_input_vals = _transform_inputs(user_input_vals, sd["input_tags"],
-                                                sd["inputs_with_ids"])
-            for (pname, _pobj), val in zip(sd["user_params"], user_input_vals):
-                kwargs[pname] = val
-
-            # 3) Execute and cache the result
+            # 3) Execute and cache the result. Input parsing is inside the try
+            # so a bad upload (an unreadable CSV, #466) shows as a notification.
             try:
+                user_input_vals = _transform_inputs(user_input_vals, sd["input_tags"],
+                                                    sd["inputs_with_ids"])
+                for (pname, _pobj), val in zip(sd["user_params"], user_input_vals):
+                    kwargs[pname] = val
                 result = _drain_generator(fn(**kwargs))
                 _check_return_arity(
                     list(result) if isinstance(result, tuple) else [result],

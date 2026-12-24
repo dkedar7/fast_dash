@@ -18,6 +18,7 @@
 | `datetime.date` | — | Date picker |
 | `datetime.datetime` | — | Date + time picker |
 | `PIL.Image.Image` | — | Image upload |
+| `pd.DataFrame` | — | CSV upload; the function gets a DataFrame |
 | `Literal["a", "b", "c"]` | — | Single-select dropdown |
 | `enum.Enum` subclass | — | Single-select dropdown |
 | `Annotated[int, range(0, 100)]` | — | Slider |

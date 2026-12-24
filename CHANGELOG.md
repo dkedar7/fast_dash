@@ -1,5 +1,22 @@
 # Release 0.7.47
 
+## Unreleased
+
+### Added
+- **`pd.DataFrame` as an input type** (#466). `def report(df: pd.DataFrame)`
+  now renders a CSV upload, and the callback gets the parsed DataFrame
+  instead of a text box's string. A DataFrame default starts the upload with
+  that data. Over MCP the input is an `Upload` with `"accepts": "text/csv"`
+  and `"parsed_as": "DataFrame"`, and a value that isn't a CSV data URI that
+  parses is rejected before the callback runs. In the browser, an unreadable
+  file shows an error naming the input.
+
+### Changed
+- The "Unknown or unsupported hint. Assuming text." warning names the
+  parameter and its type, and points to `Upload` and `pd.DataFrame` (#466).
+- In steps mode, a bad input value (such as an unreadable upload) shows the
+  error notification instead of failing the callback.
+
 ## 0.7.47 (2026-12-24)
 
 ### Fixed

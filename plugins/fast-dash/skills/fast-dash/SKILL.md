@@ -75,6 +75,7 @@ Full examples for each: [references/patterns.md](references/patterns.md).
 | `list` | Multi-select (starts with nothing picked) |
 | `int` with `default=range(...)` | Slider, starting at the range start |
 | `datetime.date` | Date picker |
+| `pd.DataFrame` (parameter) | CSV upload; the function gets a DataFrame |
 | `pd.DataFrame` (return) | Table |
 | `plotly.graph_objects.Figure` (return) | Plotly chart |
 | `PIL.Image.Image` | Image upload / display |
