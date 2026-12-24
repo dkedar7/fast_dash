@@ -28,6 +28,7 @@ from .Components import (
 )
 
 from .utils import (
+    _register_upload_labels,
     _warn_on_react_mismatch,
     _warn_no_socket,
     _bootswatch_name,
@@ -1613,35 +1614,11 @@ class FastDash(ChatAppMixin):
         )
 
     def _run_asgi(self):
-        """Serve the ASGI (FastAPI/Quart) app object directly via uvicorn.
+        """Serve the ASGI (FastAPI/Quart) app object directly; see
+        ``fast_dash.utils._serve_asgi`` (#99)."""
+        from .utils import _serve_asgi
 
-        Dash 4.3's ASGI ``run()`` infers a uvicorn import string by walking the
-        call stack (``inspect.stack()[2]``), assuming the user called
-        ``app.run()`` directly. fast_dash adds an extra ``run()`` frame, so that
-        heuristic resolves to ``fast_dash/fast_dash.py`` instead of the user's
-        script and uvicorn fails to import the app (issue #99). Serving the app
-        object directly — exactly what Dash's own threaded branch does — sidesteps
-        the import-string heuristic entirely and blocks like a normal dev server.
-        """
-        import uvicorn
-
-        from .mcp import effective_bind_host
-
-        # Same host resolution Dash's own run() uses (run_kwargs, else $HOST,
-        # else loopback), so the address we bind is the address we warned about.
-        host = effective_bind_host(self.run_kwargs)
-        port = self.run_kwargs.get("port", self.port)
-
-        # Announce the URL, as the Flask backend does ("Dash is running on
-        # ..."). Serving the ASGI app object bypasses Dash's own run(), which is
-        # what prints that line, and uvicorn at log_level="warning" says nothing
-        # either -- so this path booted in total silence: no URL to open and no
-        # way to tell a running server from a hung one (issue #170). uvicorn's
-        # own startup/shutdown lines come back at "info" for the same reason.
-        print(f"Dash is running on http://{host}:{port}/\n", flush=True)
-        uvicorn.Server(
-            uvicorn.Config(self.app.server, host=host, port=port, log_level="info")
-        ).run()
+        _serve_asgi(self.app.server, self.run_kwargs, self.run_kwargs.get("port", self.port))
 
     def _start_mcp_server(self):
         """Mount Dash's native MCP server on this app (shared port, ``/mcp``).
@@ -2425,6 +2402,8 @@ class FastDash(ChatAppMixin):
             ]
             return ack_components + [[]]
 
+        _register_upload_labels(self.app, self.inputs_with_ids)     # #464
+
         # Set layout callbacks
         if not self.minimal:
             self.layout_object.callbacks(self)
@@ -2739,6 +2718,8 @@ class FastDash(ChatAppMixin):
                     for mask, ack in zip(_fd["ack_mask"], list(args)[:-1])
                 ]
                 return ack_components + [[]]
+
+        _register_upload_labels(self.app, fd["inputs_with_ids"])    # #464
 
     def _mark_streaming_outputs(self, outputs):
         """In a ``stream=True`` app, every output takes live frames (#386).

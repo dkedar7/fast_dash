@@ -1,5 +1,27 @@
 # Release 0.7.46
 
+## Unreleased
+
+### Fixed
+- **`DynamicDash(backend="fastapi").run()` serves** (#469). It exited with
+  `Attribute "server" not found in module "fast_dash.dynamic"`, the bug #99
+  fixed only for `FastDash`. Both classes now serve the ASGI app object
+  directly through one shared helper. A FastAPI `DynamicDash` also now takes
+  the ASGI MCP paths (`mcp_test_client()`, `mcp_auth`), which it skipped
+  before.
+- **`DynamicDash` has `.server`**, so the deployment guide's
+  `server = app.server` works for it too (#468).
+- **An `Upload` input shows the file it holds** (#464). The box kept saying
+  "Click to upload" after a file was chosen. It now reads, for example,
+  "sales.csv (21 B), click to replace", in `FastDash` and `DynamicDash` forms.
+
+### Documentation
+- **What `Upload` passes to your function** (#465): a
+  `data:<mime>;base64,...` string, not a path. The README, "Fast components"
+  and "Usage patterns" say so, with a CSV example.
+- The "From source" install uses `https://` instead of the retired `git://`
+  protocol (#468).
+
 ## 0.7.46 (2026-12-22)
 
 ### Fixed

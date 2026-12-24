@@ -1727,3 +1727,68 @@ def _parse_docstring_as_markdown(func, title=None, get_short=False):
         md_list.append(return_line)
 
     return "\n".join(md_list)
+
+
+def _serve_asgi(server, run_kwargs, port):
+    """Serve an ASGI (FastAPI/Quart) app object directly via uvicorn.
+
+    Dash 4.3's ASGI ``run()`` infers a uvicorn import string by walking the
+    call stack (``inspect.stack()[2]``), assuming the user called
+    ``app.run()`` directly. fast_dash adds an extra ``run()`` frame, so that
+    heuristic resolves to a fast_dash module instead of the user's script and
+    uvicorn fails to import the app (#99 for FastDash, #469 for DynamicDash).
+    Serving the app object directly -- what Dash's own threaded branch does --
+    sidesteps the heuristic and blocks like a normal dev server.
+    """
+    import uvicorn
+
+    from .mcp import effective_bind_host
+
+    # Same host resolution Dash's own run() uses (run_kwargs, else $HOST,
+    # else loopback), so the address we bind is the address we warned about.
+    host = effective_bind_host(run_kwargs)
+
+    # Announce the URL, as the Flask backend does ("Dash is running on ...").
+    # Serving the app object bypasses Dash's run(), which prints that line, so
+    # without this the server booted in silence (#170). uvicorn's own
+    # startup/shutdown lines come back at "info" for the same reason.
+    print(f"Dash is running on http://{host}:{port}/\n", flush=True)
+    uvicorn.Server(
+        uvicorn.Config(server, host=host, port=port, log_level="info")
+    ).run()
+
+
+# Shows which file an Upload holds (#464): "sales.csv (1.2 KB), click to
+# replace". Runs in the browser, off the upload's own filename/contents props.
+_UPLOAD_LABEL_JS = """
+function(filename, contents) {
+    if (!filename) { return window.dash_clientside.no_update; }
+    var name = Array.isArray(filename) ? filename.join(", ") : filename;
+    var size = "";
+    if (typeof contents === "string" && contents.indexOf(",") >= 0) {
+        var b64 = contents.slice(contents.indexOf(",") + 1);
+        var pad = b64.endsWith("==") ? 2 : (b64.endsWith("=") ? 1 : 0);
+        var n = Math.floor(b64.length * 3 / 4) - pad;
+        size = " (" + (n < 1024 ? n + " B"
+            : n < 1048576 ? (n / 1024).toFixed(1) + " KB"
+            : (n / 1048576).toFixed(1) + " MB") + ")";
+    }
+    return name + size + ", click to replace";
+}
+"""
+
+
+def _register_upload_labels(app, inputs_with_ids):
+    """Label each ``dcc.Upload`` input with the file it holds (#464).
+
+    Without this the box kept saying "Click to upload" after a file was
+    chosen, so nobody could tell whether the upload worked.
+    """
+    for input_ in inputs_with_ids:
+        if isinstance(input_, dcc.Upload) and isinstance(getattr(input_, "id", None), str):
+            app.clientside_callback(
+                _UPLOAD_LABEL_JS,
+                dash.Output(input_.id, "children"),
+                dash.Input(input_.id, "filename"),
+                dash.State(input_.id, "contents"),
+            )

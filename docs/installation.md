@@ -45,7 +45,7 @@ You can either clone the public repository:
 <div class="termy">
 
 ``` console
-$ git clone git://github.com/dkedar7/fast_dash
+$ git clone https://github.com/dkedar7/fast_dash
 ```
 
 </div>

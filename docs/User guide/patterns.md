@@ -40,7 +40,7 @@ Here are some examples:
 | Bounded number | `int` or `float` | A `range(start, stop, step)`. Like Python's `range`, `stop` is excluded: `range(0, 10)` gives a slider from 0 to 9 | `def enter_score(score: int = range(0, 10))` or `def enter_score(score: float = list(np.arange(0, 10, 0.1)))` |
 <b>Images and documents<b>
 | Image | `PIL.Image.Image` | Blank or default image (PIL format) | `def upload_image(image: PIL.Image.Image)` |
-| Any document | Built-in component `Upload` | Blank | `def upload_doc(doc: Upload)` |
+| Any document | Built-in component `Upload` | Blank | `def upload_doc(doc: Upload)`. `doc` is a `data:<mime>;base64,...` string; see [below](#reading-an-uploaded-file) |
 <b>Dates<b>
 | Single date | `datetime.date` or `datetime.datetime` | Blank or default date | `def set_date(date: datetime.date = datetime.date(2023, 1, 1))` |
 <b>Modern type hints<b>
@@ -52,6 +52,29 @@ Here are some examples:
 <b>Reactive inputs<b>
 | Cascading dropdown | Use `depends_on(parent, resolver)` as the default | The parent input's name and a resolver that returns options | `def pick(country: str = ["USA"], state: str = depends_on("country", lambda c: states[c]))` |
 
+
+### Reading an uploaded file
+
+An `Upload` input passes your function the file's contents as a string of the
+form `data:<mime type>;base64,<data>`, not a path. `pd.read_csv(doc)` fails on
+it. Decode the part after the comma to get the bytes:
+
+```python
+import base64
+import io
+
+import pandas as pd
+from fast_dash import FastDash, Upload
+
+def total(csv: Upload) -> pd.DataFrame:
+    data = base64.b64decode(csv.split(",", 1)[1])
+    return pd.read_csv(io.BytesIO(data))
+
+FastDash(callback_fn=total).run()
+```
+
+For a text file, `data.decode("utf-8")` gives the text. Before a file is
+chosen, the value is `None`.
 
 ## 2. Setting output components
 
