@@ -1,6 +1,6 @@
-# Release 0.7.46
+# Release 0.7.47
 
-## Unreleased
+## 0.7.47 (2026-12-24)
 
 ### Fixed
 - **`DynamicDash(backend="fastapi").run()` serves** (#469). It exited with
