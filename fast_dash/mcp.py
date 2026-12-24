@@ -2278,7 +2278,10 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
 
         return wrap
 
-    from fast_dash.utils import _jsonify_for_mcp, _output_for_mcp, _summarize_for_history
+    from fast_dash.utils import (
+        _jsonify_for_mcp, _missing_required_inputs, _output_for_mcp,
+        _summarize_for_history,
+    )
 
     if not hasattr(fd, "_mcp_state") or fd._mcp_state is None:
         fd._mcp_state = MCPState()
@@ -2500,12 +2503,14 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         else:
             kwargs = dict(snapshot)
 
-        # A parameter with no default and no value would otherwise surface as a
-        # raw TypeError; name what's missing, as describe_app's `required` does.
+        # The browser mirror may contain an explicit None for an unfilled
+        # field. Treat it like an absent required value unless the hint permits
+        # None, and keep the component ids used by describe_app.
+        missing_params = _missing_required_inputs(fd.callback_fn, kwargs)
         missing = [
             e["id"] for e in _input_contract(fd, snapshot, state)
             if e.get("required")
-            and _param_name_from_id(e["id"], fd.callback_fn) not in kwargs
+            and _param_name_from_id(e["id"], fd.callback_fn) in missing_params
         ]
         if missing:
             return {"ok": False, "error": f"missing required input(s): {missing}",

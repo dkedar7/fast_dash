@@ -37,6 +37,8 @@ from .utils import (
     _assign_ids_to_inputs,
     _assign_ids_to_outputs,
     _get_transform_function,
+    _get_input_names_from_callback_fn,
+    _missing_required_inputs,
     _make_input_groups,
     _make_output_groups,
     _transform_inputs,
@@ -2283,6 +2285,18 @@ class FastDash(ChatAppMixin):
             self.state_counter += 1
 
             try:
+                if _tid == "submit_inputs" and _submit_n:
+                    values = dict(zip(
+                        _get_input_names_from_callback_fn(self.callback_fn), input_args
+                    ))
+                    missing = _missing_required_inputs(self.callback_fn, values)
+                    if missing:
+                        notification = _get_error_notification_component(
+                            f"Missing required input(s): {', '.join(missing)}"
+                        )
+                        return (self.output_state_default + [notification, False]
+                                + _extra())
+
                 inputs = _transform_inputs(input_args, self.input_tags,
                                             self.inputs_with_ids)
 

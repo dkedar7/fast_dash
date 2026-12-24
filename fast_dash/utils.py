@@ -6,6 +6,8 @@ import copy
 import datetime
 import functools
 import inspect
+import types
+import typing
 from io import BytesIO
 
 import dash
@@ -398,6 +400,43 @@ def _get_input_names_from_callback_fn(callback_fn):
     parameter_list = list(parameters)
 
     return parameter_list
+
+
+def _allows_none(annotation):
+    """Whether a type hint explicitly permits a null value."""
+    if annotation is None or annotation is type(None) or annotation is typing.Any:
+        return True
+    origin = typing.get_origin(annotation)
+    args = typing.get_args(annotation)
+    if origin is typing.Annotated:
+        return _allows_none(args[0])
+    if origin is typing.Union or origin is types.UnionType:
+        return any(_allows_none(member) for member in args)
+    if origin is typing.Literal:
+        return any(member is None for member in args)
+    return False
+
+
+def _missing_required_inputs(callback_fn, values):
+    """Find required parameters that are absent or have a non-nullable None."""
+    try:
+        parameters = inspect.signature(callback_fn).parameters
+    except (TypeError, ValueError):
+        return []
+    try:
+        hints = typing.get_type_hints(callback_fn, include_extras=True)
+    except Exception:
+        hints = {}  # Keep raw hints if a forward reference cannot be resolved.
+
+    return [
+        name for name, param in parameters.items()
+        if param.default is inspect.Parameter.empty
+        and param.kind not in (param.VAR_POSITIONAL, param.VAR_KEYWORD)
+        and (name not in values or (
+            values[name] is None
+            and not _allows_none(hints.get(name, param.annotation))
+        ))
+    ]
 
 
 # --- MCP serialization helpers --------------------------------------------
