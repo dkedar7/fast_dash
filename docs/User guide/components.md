@@ -23,7 +23,7 @@ def your_function(input_text: text_input_component, ...):
     Note that Fast Dash offers prebuilt Fast Components for common use cases. Some of them are <br>
     - `Text`: To allow entering input text.<br>
     - `Slider`: For integer inputs.<br>
-    - `Upload`: Used to upload documents.<br>
+    - `Upload`: Used to upload documents. Your function receives the file as a `data:<mime>;base64,...` string; see [Usage patterns](patterns.md#reading-an-uploaded-file).<br>
     - `UploadImage`: Special case of `Upload` used to upload images.<br>
     - `Image`: Used to display image variables returned by callback functions.<br>
     - `Graph`: Display Plotly graphs.<br>
