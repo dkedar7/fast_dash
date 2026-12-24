@@ -390,6 +390,19 @@
     1. Setting input components
   </a>
   
+    <nav class="md-nav" aria-label="1. Setting input components">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#reading-an-uploaded-file" class="md-nav__link">
+    Reading an uploaded file
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -770,6 +783,19 @@
     1. Setting input components
   </a>
   
+    <nav class="md-nav" aria-label="1. Setting input components">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#reading-an-uploaded-file" class="md-nav__link">
+    Reading an uploaded file
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -965,7 +991,7 @@ you, the innovator, write as less UI development code as possible. </p>
 <td>Any document</td>
 <td>Built-in component <code>Upload</code></td>
 <td>Blank</td>
-<td><code>def upload_doc(doc: Upload)</code></td>
+<td><code>def upload_doc(doc: Upload)</code>. <code>doc</code> is a <code>data:&lt;mime&gt;;base64,...</code> string; see <a href="#reading-an-uploaded-file">below</a></td>
 </tr>
 <tr>
 <td><b>Dates<b></td>
@@ -1029,6 +1055,24 @@ you, the innovator, write as less UI development code as possible. </p>
 </tr>
 </tbody>
 </table>
+<h3 id="reading-an-uploaded-file">Reading an uploaded file</h3>
+<p>An <code>Upload</code> input passes your function the file's contents as a string of the
+form <code>data:&lt;mime type&gt;;base64,&lt;data&gt;</code>, not a path. <code>pd.read_csv(doc)</code> fails on
+it. Decode the part after the comma to get the bytes:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">base64</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">io</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">fast_dash</span><span class="w"> </span><span class="kn">import</span> <span class="n">FastDash</span><span class="p">,</span> <span class="n">Upload</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">total</span><span class="p">(</span><span class="n">csv</span><span class="p">:</span> <span class="n">Upload</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">:</span>
+    <span class="n">data</span> <span class="o">=</span> <span class="n">base64</span><span class="o">.</span><span class="n">b64decode</span><span class="p">(</span><span class="n">csv</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">&quot;,&quot;</span><span class="p">,</span> <span class="mi">1</span><span class="p">)[</span><span class="mi">1</span><span class="p">])</span>
+    <span class="k">return</span> <span class="n">pd</span><span class="o">.</span><span class="n">read_csv</span><span class="p">(</span><span class="n">io</span><span class="o">.</span><span class="n">BytesIO</span><span class="p">(</span><span class="n">data</span><span class="p">))</span>
+
+<span class="n">FastDash</span><span class="p">(</span><span class="n">callback_fn</span><span class="o">=</span><span class="n">total</span><span class="p">)</span><span class="o">.</span><span class="n">run</span><span class="p">()</span>
+</code></pre></div>
+<p>For a text file, <code>data.decode("utf-8")</code> gives the text. Before a file is
+chosen, the value is <code>None</code>.</p>
 <h2 id="2-setting-output-components">2. Setting output components</h2>
 <p>We've seen that we can set the desired input component by choosing a specific combination of input type hints and default values.
 Setting output components works similar to that.</p>
