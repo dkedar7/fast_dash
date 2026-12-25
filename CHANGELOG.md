@@ -14,6 +14,9 @@
   `Optional[T]` and `T | None` hints still receive `None`.
 
 ### Changed
+- A callback that ignored an empty required input used to run anyway; it
+  now stops at "X is required." Give such a parameter a default (or an
+  `Optional` hint) to keep running with it empty (#463).
 - The README's 30-second example says to save the code as `app.py` and run
   `python app.py` (#467).
 
