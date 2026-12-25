@@ -1348,6 +1348,91 @@ def _transform_inputs(inputs, tags, components=None):
     return transformed_inputs
 
 
+class MissingInputError(ValueError):
+    """A required input -- no default, and a hint that doesn't allow None --
+    was left empty. Raised before the callback runs, so the user sees which
+    input to fill instead of an error from inside their own code (#463)."""
+
+
+def _accepts_none(fn, param):
+    """True when ``param``'s hint allows None: ``Optional[T]``, ``T | None``."""
+    import typing
+    import types as _types
+
+    ann = param.annotation
+    try:
+        ann = typing.get_type_hints(fn, include_extras=True).get(param.name, ann)
+    except Exception:  # noqa: BLE001 - unresolvable hints: fall back to raw
+        pass
+    if ann is inspect.Parameter.empty:
+        return False
+    if isinstance(ann, str):              # an unresolved forward reference
+        return bool(re.search(r"\bOptional\[|(^|\|)\s*None\s*(\||$)|\bNone\b\s*\]", ann))
+    if ann is None or ann is type(None):
+        return True
+    if hasattr(ann, "__metadata__"):      # Annotated[T, ...]
+        ann = typing.get_args(ann)[0]
+    origin = typing.get_origin(ann)
+    if origin is typing.Union or (hasattr(_types, "UnionType") and origin is _types.UnionType):
+        return type(None) in typing.get_args(ann)
+    return False
+
+
+def _is_required_param(fn, param):
+    """No default, not *args/**kwargs, and the hint doesn't accept None."""
+    return (
+        param.default is inspect.Parameter.empty
+        and param.kind not in (param.VAR_POSITIONAL, param.VAR_KEYWORD)
+        and not _accepts_none(fn, param)
+    )
+
+
+def _input_display_label(name, comp=None, prefix=""):
+    """The label the form shows for an input (see ``_make_input_groups``)."""
+    label = getattr(comp, "label_", None) or getattr(comp, "id", None) or name
+    if prefix and label.startswith(prefix):
+        label = label[len(prefix):]
+    return label.replace("_", " ").title()
+
+
+def _missing_input_message(labels):
+    if len(labels) == 1:
+        return f"{labels[0]} is required."
+    return f"{', '.join(labels[:-1])} and {labels[-1]} are required."
+
+
+def _check_required_inputs(fn, values, comps=None, prefix="", names=None):
+    """Raise ``MissingInputError`` when a required input's value is None.
+
+    ``values`` lines up with ``names`` (default: ``fn``'s parameters in order),
+    and ``comps`` with both, for the form labels (#463).
+    """
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return
+    if names is None:
+        names = [n for n, p in params.items()
+                 if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
+    comps = list(comps or [])
+    labels = []
+    for i, (name, value) in enumerate(zip(names, values)):
+        p = params.get(name)
+        if value is None and p is not None and _is_required_param(fn, p):
+            labels.append(_input_display_label(
+                name, comps[i] if i < len(comps) else None, prefix))
+    if labels:
+        raise MissingInputError(_missing_input_message(labels))
+
+
+def _error_notification(exc):
+    """The red notification for an exception raised during a Run."""
+    if isinstance(exc, MissingInputError):
+        return _get_error_notification_component(
+            str(exc), title="Missing input", friendly=False)
+    return _get_error_notification_component(str(exc))
+
+
 def _friendly_error_message(error_text):
     """Translate common Python errors into beginner-friendly messages."""
     lower = error_text.lower()
@@ -1425,13 +1510,14 @@ def _friendly_error_message(error_text):
     return error_text.capitalize() if error_text else "An unexpected error occurred."
 
 
-def _get_error_notification_component(error_text):
+def _get_error_notification_component(error_text, title="Something went wrong",
+                                      friendly=True):
     return [dict(
-        title="Something went wrong",
+        title=title,
         id="show-notify",
         action="show",
         color="red",
-        message=_friendly_error_message(error_text),
+        message=_friendly_error_message(error_text) if friendly else error_text,
         icon=DashIconify(icon="bxs:error"),
         autoClose=8000,
     )]

@@ -40,6 +40,8 @@ from .utils import (
     _make_input_groups,
     _make_output_groups,
     _transform_inputs,
+    _check_required_inputs,
+    _error_notification,
     _transform_outputs,
     _check_return_arity,
     _warn_unannotated_tuple_return,
@@ -1481,6 +1483,9 @@ class FastDash(ChatAppMixin):
             try:
                 user_input_vals = _transform_inputs(user_input_vals, sd["input_tags"],
                                                     sd["inputs_with_ids"])
+                _check_required_inputs(
+                    fn, user_input_vals, sd["inputs_with_ids"], prefix=sd["prefix"],
+                    names=[pname for pname, _pobj in sd["user_params"]])   # #463
                 for (pname, _pobj), val in zip(sd["user_params"], user_input_vals):
                     kwargs[pname] = val
                 result = _drain_generator(fn(**kwargs))
@@ -1489,7 +1494,7 @@ class FastDash(ChatAppMixin):
                     len(sd["outputs_with_ids"]), getattr(fn, "__name__", "callback"))
             except Exception as e:
                 traceback.print_exc()
-                notification = _get_error_notification_component(str(e))
+                notification = _error_notification(e)
                 return ([dash.no_update] * len(all_output_targets)
                         + [notification, False, completed_set])
             cache[current_idx] = result
@@ -2289,6 +2294,8 @@ class FastDash(ChatAppMixin):
                 if ctx.triggered_id == "submit_inputs" or (
                     self.update_live is True and None not in input_args
                 ):
+                    _check_required_inputs(self.callback_fn, inputs,
+                                           self.inputs_with_ids)    # #463
                     self.app_initialized = True
 
                     if self._native_stream:
@@ -2373,7 +2380,7 @@ class FastDash(ChatAppMixin):
 
             except Exception as e:
                 traceback.print_exc()
-                notification = _get_error_notification_component(str(e))
+                notification = _error_notification(e)
 
                 return (self.output_state_default + [notification, False]
                         + _extra())
@@ -2652,6 +2659,8 @@ class FastDash(ChatAppMixin):
                 if ctx.triggered_id == submit_id or (
                     _fd["update_live"] is True and None not in args
                 ):
+                    _check_required_inputs(_fd["fn"], inputs,
+                                           _fd["inputs_with_ids"], prefix=_prefix)  # #463
                     _fd["app_initialized"] = True
 
                     if self.stream:
@@ -2694,7 +2703,7 @@ class FastDash(ChatAppMixin):
 
             except Exception as e:
                 traceback.print_exc()
-                notification = _get_error_notification_component(str(e))
+                notification = _error_notification(e)
                 return _fd["output_state_default"] + [notification, False]
 
         # Ack callback

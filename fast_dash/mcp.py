@@ -939,6 +939,20 @@ def _seed_dependents(fd, state, components):
             state.inputs[cid] = value
 
 
+def _missing_value(fd, kwargs, param):
+    """True when a required ``param`` has no usable value in ``kwargs`` (#463)."""
+    if param not in kwargs:
+        return True
+    if kwargs[param] is not None:
+        return False
+    from fast_dash.utils import _accepts_none
+    try:
+        p = inspect.signature(fd.callback_fn).parameters.get(param)
+    except (TypeError, ValueError):
+        return False
+    return p is not None and not _accepts_none(fd.callback_fn, p)
+
+
 def _json_type_name(annotation, default="string") -> str:
     """Best-effort JSON-schema type name for a Python annotation.
 
@@ -2502,10 +2516,13 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
 
         # A parameter with no default and no value would otherwise surface as a
         # raw TypeError; name what's missing, as describe_app's `required` does.
+        # A browser that opened the page mirrors an empty field as None, so the
+        # key is present -- None counts as missing unless the hint allows it,
+        # the same check the UI's Run applies (#463).
         missing = [
             e["id"] for e in _input_contract(fd, snapshot, state)
             if e.get("required")
-            and _param_name_from_id(e["id"], fd.callback_fn) not in kwargs
+            and _missing_value(fd, kwargs, _param_name_from_id(e["id"], fd.callback_fn))
         ]
         if missing:
             return {"ok": False, "error": f"missing required input(s): {missing}",

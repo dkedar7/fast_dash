@@ -53,6 +53,10 @@ Here are some examples:
 <b>Reactive inputs<b>
 | Cascading dropdown | Use `depends_on(parent, resolver)` as the default | The parent input's name and a resolver that returns options | `def pick(country: str = ["USA"], state: str = depends_on("country", lambda c: states[c]))` |
 
+A parameter with no default is required: clicking Run with it empty shows, for
+example, "Text is required." and doesn't call the function. Give it a default,
+or hint it `Optional[T]` to receive `None` instead.
+
 
 ### Reading an uploaded file
 
