@@ -251,7 +251,10 @@ use that to build a valid `invoke` call:
 ```
 
 `required: true` marks a parameter with no default: `invoke` refuses to run
-without it and names what's missing. An input declared with
+without it and names what's missing. An empty value (`null`, which is what a
+field left blank in an open browser holds) counts as missing too, unless the
+hint allows `None` (`Optional[T]` or `T | None`). The browser's Run button
+applies the same check and says, for example, "Statement is required." An input declared with
 `depends_on("country", ...)` also carries `"depends_on": "country"`: its
 `options` (or value) are recomputed from that parent, so set the parent first.
 Changing the parent re-runs the child, and `set_input` lists it under

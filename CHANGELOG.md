@@ -1,5 +1,25 @@
 # Release 0.7.48
 
+## Unreleased
+
+### Fixed
+- **An empty required input is named, not passed as `None`** (#463). A
+  parameter with no default (and a hint that doesn't allow `None`) left
+  empty used to reach the callback as `None`: the browser's Run showed an
+  error from inside the user's code ("'NoneType' object has no attribute
+  'copy'") or a wrong result ("Hello, None!"), and MCP `invoke` stopped
+  refusing it once a browser had opened the page. Run now shows "Statement
+  is required." without calling the function, in single, tabbed and steps
+  apps, and `invoke` answers `missing required input(s)` either way.
+  `Optional[T]` and `T | None` hints still receive `None`.
+
+### Changed
+- A callback that ignored an empty required input used to run anyway; it
+  now stops at "X is required." Give such a parameter a default (or an
+  `Optional` hint) to keep running with it empty (#463).
+- The README's 30-second example says to save the code as `app.py` and run
+  `python app.py` (#467).
+
 ## 0.7.48 (2026-12-24)
 
 ### Added

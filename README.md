@@ -62,7 +62,8 @@ def greet(name: str = "world") -> str:
 # Serving on http://127.0.0.1:8080
 ```
 
-That's the entire app. Open the URL, type a name, click Run, see the response.
+That's the entire app. Save it as `app.py`, run `python app.py`, open the URL,
+type a name, and click Run to see the response.
 
 ## Chat apps
 
