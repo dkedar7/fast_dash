@@ -1061,6 +1061,9 @@ you, the innovator, write as less UI development code as possible. </p>
 </tr>
 </tbody>
 </table>
+<p>A parameter with no default is required: clicking Run with it empty shows, for
+example, "Text is required." and doesn't call the function. Give it a default,
+or hint it <code>Optional[T]</code> to receive <code>None</code> instead.</p>
 <h3 id="reading-an-uploaded-file">Reading an uploaded file</h3>
 <p>An <code>Upload</code> input passes your function the file's contents as a string of the
 form <code>data:&lt;mime type&gt;;base64,&lt;data&gt;</code>, not a path. <code>pd.read_csv(doc)</code> fails on

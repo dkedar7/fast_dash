@@ -1167,7 +1167,10 @@ use that to build a valid <code>invoke</code> call:</p>
 <span class="p">}</span>
 </code></pre></div>
 <p><code>required: true</code> marks a parameter with no default: <code>invoke</code> refuses to run
-without it and names what's missing. An input declared with
+without it and names what's missing. An empty value (<code>null</code>, which is what a
+field left blank in an open browser holds) counts as missing too, unless the
+hint allows <code>None</code> (<code>Optional[T]</code> or <code>T | None</code>). The browser's Run button
+applies the same check and says, for example, "Statement is required." An input declared with
 <code>depends_on("country", ...)</code> also carries <code>"depends_on": "country"</code>: its
 <code>options</code> (or value) are recomputed from that parent, so set the parent first.
 Changing the parent re-runs the child, and <code>set_input</code> lists it under
