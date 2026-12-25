@@ -1,6 +1,6 @@
-# Release 0.7.48
+# Release 0.7.49
 
-## Unreleased
+## 0.7.49 (2026-12-25)
 
 ### Fixed
 - **An empty required input is named, not passed as `None`** (#463). A
