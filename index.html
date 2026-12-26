@@ -1222,7 +1222,7 @@ instead of dropping the second value.</p>
 <tr>
 <td><code>Download</code></td>
 <td>output</td>
-<td>Triggers a browser download</td>
+<td>A download button. Return <code>dict(content=text_or_bytes, filename="report.csv")</code>, <code>dcc.send_data_frame(df.to_csv, "report.csv")</code>, <code>dcc.send_bytes(data, "report.xlsx")</code>, or a DataFrame</td>
 </tr>
 </tbody>
 </table>
@@ -1275,7 +1275,7 @@ instead of dropping the second value.</p>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
     <span class="k">return</span> <span class="sa">f</span><span class="s2">&quot;</span><span class="si">{</span><span class="n">state</span><span class="si">}</span><span class="s2">, </span><span class="si">{</span><span class="n">country</span><span class="si">}</span><span class="s2">&quot;</span>
 </code></pre></div>
-<p>The resolver receives the parent input's current value. Return:
+<p>The resolver receives the parent input's current value (a <code>pd.DataFrame</code> parent arrives parsed, so <code>lambda df: list(df.columns)</code> works). Return:
 - a <strong>list</strong> to set the dependent dropdown's options (and select the first one),
 - a <strong>dict</strong> like <code>{"data": [...], "value": ...}</code> to set both, or
 - a <strong>scalar</strong> to set just the value.</p>

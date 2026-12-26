@@ -410,6 +410,19 @@
     2. Setting output components
   </a>
   
+    <nav class="md-nav" aria-label="2. Setting output components">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#offering-a-download" class="md-nav__link">
+    Offering a download
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -803,6 +816,19 @@
     2. Setting output components
   </a>
   
+    <nav class="md-nav" aria-label="2. Setting output components">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#offering-a-download" class="md-nav__link">
+    Offering a download
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1143,8 +1169,13 @@ Setting output components works similar to that.</p>
 </tr>
 <tr>
 <td>Pandas Dataframe</td>
-<td><code>pd.DataFrame</code> or built-in component <code>Table</code>. Using <code>Table</code> lets you set the pagination page size using <code>Table(page_size=20)</code></td>
+<td><code>pd.DataFrame</code> or built-in component <code>Table</code>. Using <code>Table</code> lets you set the pagination page size using <code>Table(page_size=20)</code>. A labeled index (from <code>groupby</code>, <code>pivot</code>, <code>describe</code>) shows as the first column(s)</td>
 <td><code>def my_func(...) -&gt; pd.DataFrame:</code> or <code>def my_func(...) -&gt; Table:</code> or <code>def my_func(...) -&gt; Table(page_size=20):</code></td>
+</tr>
+<tr>
+<td>File download</td>
+<td>Built-in component <code>Download</code>. See <a href="#offering-a-download">below</a> for what to return</td>
+<td><code>def my_func(...) -&gt; Download:</code></td>
 </tr>
 <tr>
 <td>Conversation (chat)</td>
@@ -1153,6 +1184,23 @@ Setting output components works similar to that.</p>
 </tr>
 </tbody>
 </table>
+<h3 id="offering-a-download">Offering a download</h3>
+<p>A <code>Download</code> output renders a button that saves a file when clicked. Return
+one of:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">dash</span><span class="w"> </span><span class="kn">import</span> <span class="n">dcc</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">fast_dash</span><span class="w"> </span><span class="kn">import</span> <span class="n">Download</span><span class="p">,</span> <span class="n">fastdash</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="nd">@fastdash</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">export</span><span class="p">(</span><span class="n">rows</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">5</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Download</span><span class="p">:</span>
+    <span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">&quot;n&quot;</span><span class="p">:</span> <span class="nb">range</span><span class="p">(</span><span class="n">rows</span><span class="p">)})</span>
+    <span class="n">report</span> <span class="o">=</span> <span class="n">dcc</span><span class="o">.</span><span class="n">send_data_frame</span><span class="p">(</span><span class="n">df</span><span class="o">.</span><span class="n">to_csv</span><span class="p">,</span> <span class="s2">&quot;report.csv&quot;</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">report</span>
+    <span class="c1"># or: dict(content=df.to_csv(index=False), filename=&quot;report.csv&quot;)</span>
+    <span class="c1"># or: dcc.send_bytes(xlsx_bytes, &quot;report.xlsx&quot;)   (bytes content works in a dict too)</span>
+    <span class="c1"># or: df                                           (saved as data.csv)</span>
+</code></pre></div>
+<p>Any other value shows an error naming these shapes.</p>
 <h2 id="3-arranging-output-components">3. Arranging output components</h2>
 <p>Fast Dash allows customizing the visual arrangement of your output components. The idea is using “mosaics.” Drawing inspiration from Matplotlib’s <a href="https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.subplot_mosaic.html"><code>subplot_mosaic</code></a> method, Fast Dash lets you craft layouts using an ASCII-esque diagram or a string list.</p>
 <p>Each unique letter or string in this mosaic signifies a unique component. This approach is a game-changer, especially when you’re aiming for non-uniform grid layouts.</p>
@@ -1313,7 +1361,10 @@ Here's what we want:</p>
 <li>a <strong>dict</strong> like <code>{"data": [...], "value": ...}</code> — sets either or both;</li>
 <li>a <strong>scalar</strong> — sets just the dependent's value (e.g. derived numbers, prefilled text).</li>
 </ul>
-<p>If the resolver raises an exception, no update fires. Chains work: <code>A → B → C</code> is just two <code>depends_on</code> declarations.</p>
+<p>A <code>pd.DataFrame</code> parent reaches the resolver as the parsed DataFrame, so
+<code>depends_on("df", lambda df: list(df.columns))</code> offers the uploaded CSV's
+columns. If the resolver raises an exception, no update fires and a warning
+naming the resolver is logged. Chains work: <code>A → B → C</code> is just two <code>depends_on</code> declarations.</p>
 <h2 id="6-multi-step-pipelines">6. Multi-step pipelines</h2>
 <p>When your workflow naturally splits into stages — load data → transform → visualize — turn the whole pipeline into a single app with <code>steps=</code>:</p>
 <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 1</span>
