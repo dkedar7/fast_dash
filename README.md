@@ -209,7 +209,7 @@ The package exports ready-to-use Fast Dash components you can pass directly as `
 | `Upload`, `UploadImage` | input | File / image upload (`Upload` passes a `data:<mime>;base64,...` string) |
 | `Graph`, `Image`, `Table`, `Markdown` | output | Plotly chart, image, DataFrame table, rendered Markdown |
 | `Chat` | output | Streaming chat history (with `stream=True`) |
-| `Download` | output | Triggers a browser download |
+| `Download` | output | A download button. Return `dict(content=text_or_bytes, filename="report.csv")`, `dcc.send_data_frame(df.to_csv, "report.csv")`, `dcc.send_bytes(data, "report.xlsx")`, or a DataFrame |
 
 ## Common patterns
 
@@ -274,7 +274,7 @@ def pick_state(
     return f"{state}, {country}"
 ```
 
-The resolver receives the parent input's current value. Return:
+The resolver receives the parent input's current value (a `pd.DataFrame` parent arrives parsed, so `lambda df: list(df.columns)` works). Return:
 - a **list** to set the dependent dropdown's options (and select the first one),
 - a **dict** like `{"data": [...], "value": ...}` to set both, or
 - a **scalar** to set just the value.

@@ -144,7 +144,7 @@ def Chatify(query_response_dict, component_id, counter, partial_update=False, st
 
         elif isinstance(artifact, pd.DataFrame):
             component = dash.dash_table.DataTable(
-                            data=artifact.to_dict(orient="records"),
+                            data=_df_records(artifact),
                             page_size=100,
                             page_action="native",
                             sort_action="native",
@@ -443,6 +443,7 @@ def _jsonify_for_mcp(value):
     try:
         import pandas as pd
         if isinstance(value, pd.DataFrame):
+            value = _with_index(value)                           # #477
             return {
                 # Same token as the summary (_summarize_for_history) and as
                 # "Figure"/"Image": one spelling per kind everywhere (#399).
@@ -559,6 +560,7 @@ def _output_for_mcp(value, cap=MCP_OUTPUT_CAP):
         try:
             import pandas as pd
             if isinstance(value, pd.DataFrame):
+                value = _with_index(value)                       # #477
                 head = value.head(100)
                 out = {
                     "type": "DataFrame",      # matches the summary's token (#399)
@@ -794,6 +796,7 @@ def _summarize_for_history(value):
     try:
         import pandas as pd
         if isinstance(value, pd.DataFrame):
+            value = _with_index(value)                           # #477
             return {
                 "type": "DataFrame",
                 "shape": list(value.shape),
@@ -1079,6 +1082,36 @@ def _make_output_groups(outputs, update_live, prefix=""):
     return output_groups
 
 
+_DOWNLOAD_SHAPES = (
+    "A Download output takes dict(content=text_or_bytes, filename='report.csv'), "
+    "dcc.send_data_frame(df.to_csv, 'report.csv'), dcc.send_bytes(data, 'report.xlsx'), "
+    "dcc.send_file(path), or a pandas DataFrame (saved as data.csv)."
+)
+
+
+def _download_payload(value):
+    """Normalize a ``Download`` output to the dict ``dcc.Download`` expects (#480).
+
+    A DataFrame becomes a CSV (index labels included, as in tables), and
+    ``bytes`` content is base64-encoded -- left raw, it failed JSON
+    serialization with a 500. Anything else raises naming the accepted shapes,
+    where it used to show "No download available" with nothing in the log.
+    """
+    if isinstance(value, pd.DataFrame):
+        return {"content": _with_index(value).to_csv(index=False), "filename": "data.csv"}
+    if not isinstance(value, dict) or "content" not in value:
+        raise TypeError(f"{_DOWNLOAD_SHAPES} Got {type(value).__name__}.")
+    content = value["content"]
+    if isinstance(content, (bytes, bytearray)):
+        value = {**value, "content": base64.b64encode(bytes(content)).decode("ascii"),
+                 "base64": True}
+    elif isinstance(content, pd.DataFrame):
+        value = {**value, "content": _with_index(content).to_csv(index=False)}
+    elif not isinstance(content, str):
+        raise TypeError(f"{_DOWNLOAD_SHAPES} Got content of type {type(content).__name__}.")
+    return value
+
+
 def _make_download_children(download_dict, component_id):
     """Convert a download dict into a button + hidden dcc.Download pair.
 
@@ -1086,8 +1119,9 @@ def _make_download_children(download_dict, component_id):
     dcc.Store data into dcc.Download, so the browser download only
     fires when the user explicitly clicks.
     """
-    if not isinstance(download_dict, dict) or "content" not in download_dict:
+    if download_dict is None:
         return html.Div("No download available", style={"color": "#868e96", "fontSize": "13px"})
+    download_dict = _download_payload(download_dict)
 
     filename = download_dict.get("filename", "download.txt")
     store_id = f"{component_id}_download_store"
@@ -1108,6 +1142,42 @@ def _make_download_children(download_dict, component_id):
     ])
 
 
+def _with_index(df):
+    """``df`` with a meaningful index moved into leading column(s) (#477).
+
+    ``to_dict(orient="records")`` drops the index, and ``groupby``, ``pivot``,
+    ``describe`` and ``value_counts`` put the row labels there -- so a table
+    showed numbers with nothing saying which row was which. An unnamed integer
+    index (the default, or what filtering and sorting leave) stays hidden.
+    """
+    try:
+        idx = df.index
+        if idx.nlevels == 1 and idx.name is None and (
+            isinstance(idx, pd.RangeIndex) or pd.api.types.is_integer_dtype(idx.dtype)
+        ):
+            return df
+        taken = {str(c) for c in df.columns}
+        names = []
+        for i, n in enumerate(idx.names):
+            base = str(n) if n is not None else ("index" if idx.nlevels == 1 else f"level_{i}")
+            cand, k = base, 1
+            while cand in taken:              # a label that clashes with a column
+                cand = f"{base}_index" if k == 1 else f"{base}_index{k}"
+                k += 1
+            taken.add(cand)
+            names.append(cand)
+        out = df.copy()
+        out.index = out.index.set_names(names)
+        return out.reset_index()
+    except Exception:  # noqa: BLE001 - never lose the table over its labels
+        return df
+
+
+def _df_records(df):
+    """Table rows for display, index included when it carries labels (#477)."""
+    return _with_index(df).to_dict(orient="records")
+
+
 def _as_child_component(value):
     """A renderable component for a rich value headed into a ``children`` slot.
 
@@ -1124,6 +1194,7 @@ def _as_child_component(value):
     except ImportError:
         pass
     if isinstance(value, pd.DataFrame):
+        value = _with_index(value)                               # #477
         return dash.dash_table.DataTable(
             data=value.to_dict(orient="records"),
             columns=[{"name": str(c), "id": str(c)} for c in value.columns],
@@ -1155,7 +1226,7 @@ def _get_transform_function(output, tag, component_id, counter, partial_update=F
     subclass = type(output)
     _transform_mapper = {plt.Figure: _mpl_to_b64,
                          PIL.Image.Image: _pil_to_b64,
-                         pd.DataFrame: lambda x: x.to_dict(orient="records")}
+                         pd.DataFrame: _df_records}
 
     for class_ in _transform_mapper:
         if issubclass(subclass, class_):
@@ -1506,8 +1577,9 @@ def _friendly_error_message(error_text):
     if "memoryerror" in lower:
         return "The operation ran out of memory. Try with smaller inputs or data."
 
-    # Fallback: capitalize first letter
-    return error_text.capitalize() if error_text else "An unexpected error occurred."
+    # Fallback: capitalize the first letter only. str.capitalize() lowercased
+    # the rest, mangling code in the message ("DataFrame" -> "dataframe").
+    return error_text[:1].upper() + error_text[1:] if error_text else "An unexpected error occurred."
 
 
 def _get_error_notification_component(error_text, title="Something went wrong",

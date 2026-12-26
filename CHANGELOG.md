@@ -1,5 +1,31 @@
 # Release 0.7.49
 
+## Unreleased
+
+### Fixed
+- **DataFrame outputs show their row labels** (#477). A `groupby`,
+  `pivot`, `describe` or `value_counts` result lost its index, so a table
+  showed numbers with nothing saying which row was which. A labeled index
+  now appears as the leading column(s), in the browser table, the MCP
+  records and chat tables. An unnamed integer index (the default, or what
+  filtering and sorting leave) stays hidden.
+- **A long table no longer spills over the outputs below it** when the
+  Bootstrap CSS from jsdelivr fails to load (#478). The mosaic slot's flex
+  layout now also comes from fast-dash's own stylesheet, so the card
+  scrolls. Side-by-side columns still need that CSS (#455).
+- **`depends_on` a `pd.DataFrame` input gives the resolver the parsed
+  DataFrame** (#479), on the browser and MCP paths, so "pick a column from
+  the uploaded CSV" works. A resolver that raises now logs a warning naming
+  it, where it failed silently.
+- **`Download` outputs** (#480): `bytes` content is base64-encoded (it
+  failed with a 500), a DataFrame is accepted and saved as `data.csv`, and
+  any other value shows an error naming the accepted shapes instead of "No
+  download available". The README and Usage patterns now show what to
+  return.
+- A `Download` button downloads on every click, not once per Run (#468).
+- Error notifications keep the case of code names: the fallback lowercased
+  everything after the first letter ("NoneType" showed as "nonetype").
+
 ## 0.7.49 (2026-12-25)
 
 ### Fixed

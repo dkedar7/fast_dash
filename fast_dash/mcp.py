@@ -931,7 +931,7 @@ def _seed_dependents(fd, state, components):
             continue
         try:
             _data, value = FastDash._apply_dependency_resolver(
-                resolver, state.inputs.get(parent)
+                resolver, state.inputs.get(parent), _parent_component(fd, parent)
             )
         except Exception:
             continue
@@ -1040,6 +1040,15 @@ def _annotation_options(annotation):
     return None
 
 
+def _parent_component(fd, name):
+    """The input component a ``depends_on`` parent name refers to, or None."""
+    for comp in list(getattr(fd, "inputs_with_ids", None) or []):
+        cid = _stringify_id(getattr(comp, "id", ""))
+        if name in (cid, f"input_{cid}") or cid == f"input_{name}":
+            return comp
+    return None
+
+
 def _resolve_depends_on_options(fd, dep, snapshot):
     """Options for a ``depends_on`` dependent dropdown given the current parent.
 
@@ -1055,7 +1064,8 @@ def _resolve_depends_on_options(fd, dep, snapshot):
         return None
     parent_val = snapshot.get(dep.parent)
     try:
-        data, _value = FastDash._apply_dependency_resolver(dep.resolver, parent_val)
+        data, _value = FastDash._apply_dependency_resolver(
+            dep.resolver, parent_val, _parent_component(fd, dep.parent))
     except Exception:
         return None
     return list(data) if isinstance(data, list) else None
@@ -1092,7 +1102,8 @@ def _rerun_dependents(fd, state, changed) -> list:
         if cid in changed or param in changed:
             continue
         try:
-            _data, value = FastDash._apply_dependency_resolver(resolver, state.inputs.get(parent))
+            _data, value = FastDash._apply_dependency_resolver(
+                resolver, state.inputs.get(parent), _parent_component(fd, parent))
         except Exception:        # noqa: BLE001 - a failing resolver leaves the child as is
             continue
         if value is _dash.no_update:
