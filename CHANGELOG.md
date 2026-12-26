@@ -1,6 +1,6 @@
-# Release 0.7.49
+# Release 0.7.50
 
-## Unreleased
+## 0.7.50 (2026-12-26)
 
 ### Fixed
 - **DataFrame outputs show their row labels** (#477). A `groupby`,
