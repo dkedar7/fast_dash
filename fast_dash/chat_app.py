@@ -953,6 +953,8 @@ class ChatAppMixin:
             import pandas as pd
             if isinstance(content, pd.DataFrame):
                 from dash import dash_table
+                from fast_dash.utils import _with_index
+                content = _with_index(content)                   # #477
                 # Note: dash_table.DataTable does not accept className (dash 4.3),
                 # so the class rides a wrapper Div instead.
                 return html.Div(
