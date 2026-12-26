@@ -2457,15 +2457,18 @@ class FastDash(ChatAppMixin):
                 parent_component.component_property,
                 inp.id,
                 resolver,
+                parent=parent_component,
             )
 
     @staticmethod
-    def _apply_dependency_resolver(resolver, parent_value):
+    def _apply_dependency_resolver(resolver, parent_value, parent=None):
         """Apply a depends_on resolver and map the result to (data, value).
 
         Pure helper, extracted so tests can exercise the resolver contract
         without needing a Dash request context. Returns ``(data, value)``
         where each slot is either a concrete update or ``dash.no_update``.
+        ``parent`` is the parent input's component: a ``pd.DataFrame`` parent
+        reaches the resolver parsed, as it reaches the callback (#479).
         """
         import dash as _dash
 
@@ -2473,8 +2476,16 @@ class FastDash(ChatAppMixin):
             return _dash.no_update, _dash.no_update
 
         try:
+            if getattr(parent, "tag", None) == "DataFrame":
+                from fast_dash.utils import _csv_uri_to_df
+                parent_value = _csv_uri_to_df(parent_value, getattr(parent, "id", None))
             result = resolver(parent_value)
-        except Exception:
+        except Exception as e:  # noqa: BLE001 - a failing resolver leaves the child as is
+            # The docs promise no update fires; say why, or the author can't
+            # tell an empty dropdown from a broken resolver (#479).
+            logging.getLogger("fast_dash").warning(
+                "depends_on resolver %s raised %s: %s. The dependent input was not updated.",
+                getattr(resolver, "__name__", repr(resolver)), type(e).__name__, e)
             return _dash.no_update, _dash.no_update
 
         if isinstance(result, list):
@@ -2490,7 +2501,8 @@ class FastDash(ChatAppMixin):
 
         return _dash.no_update, result
 
-    def _register_single_dependency(self, parent_id, parent_prop, dependent_id, resolver):
+    def _register_single_dependency(self, parent_id, parent_prop, dependent_id, resolver,
+                                    parent=None):
         """Register a single dependency callback between two inputs."""
         @self.app.callback(
             Output(dependent_id, "data"),
@@ -2499,7 +2511,7 @@ class FastDash(ChatAppMixin):
             prevent_initial_call=False,
         )
         def update_dependent(parent_value):
-            return self._apply_dependency_resolver(resolver, parent_value)
+            return self._apply_dependency_resolver(resolver, parent_value, parent)
 
     def _register_download_callback(self, component_id, prefix=""):
         """Register a clientside callback that triggers dcc.Download on button click."""
