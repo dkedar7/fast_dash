@@ -107,6 +107,11 @@ def test_unknown_error_capitalized_fallback():
     assert msg == "Some random new error"
 
 
+def test_fallback_keeps_the_case_of_code_names():
+    msg = _friendly_error_message("expected a pandas DataFrame, got NoneType")
+    assert msg == "Expected a pandas DataFrame, got NoneType"
+
+
 def test_empty_error_fallback():
     msg = _friendly_error_message("")
     assert "unexpected error" in msg.lower()

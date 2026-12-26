@@ -1082,6 +1082,36 @@ def _make_output_groups(outputs, update_live, prefix=""):
     return output_groups
 
 
+_DOWNLOAD_SHAPES = (
+    "A Download output takes dict(content=text_or_bytes, filename='report.csv'), "
+    "dcc.send_data_frame(df.to_csv, 'report.csv'), dcc.send_bytes(data, 'report.xlsx'), "
+    "dcc.send_file(path), or a pandas DataFrame (saved as data.csv)."
+)
+
+
+def _download_payload(value):
+    """Normalize a ``Download`` output to the dict ``dcc.Download`` expects (#480).
+
+    A DataFrame becomes a CSV (index labels included, as in tables), and
+    ``bytes`` content is base64-encoded -- left raw, it failed JSON
+    serialization with a 500. Anything else raises naming the accepted shapes,
+    where it used to show "No download available" with nothing in the log.
+    """
+    if isinstance(value, pd.DataFrame):
+        return {"content": _with_index(value).to_csv(index=False), "filename": "data.csv"}
+    if not isinstance(value, dict) or "content" not in value:
+        raise TypeError(f"{_DOWNLOAD_SHAPES} Got {type(value).__name__}.")
+    content = value["content"]
+    if isinstance(content, (bytes, bytearray)):
+        value = {**value, "content": base64.b64encode(bytes(content)).decode("ascii"),
+                 "base64": True}
+    elif isinstance(content, pd.DataFrame):
+        value = {**value, "content": _with_index(content).to_csv(index=False)}
+    elif not isinstance(content, str):
+        raise TypeError(f"{_DOWNLOAD_SHAPES} Got content of type {type(content).__name__}.")
+    return value
+
+
 def _make_download_children(download_dict, component_id):
     """Convert a download dict into a button + hidden dcc.Download pair.
 
@@ -1089,8 +1119,9 @@ def _make_download_children(download_dict, component_id):
     dcc.Store data into dcc.Download, so the browser download only
     fires when the user explicitly clicks.
     """
-    if not isinstance(download_dict, dict) or "content" not in download_dict:
+    if download_dict is None:
         return html.Div("No download available", style={"color": "#868e96", "fontSize": "13px"})
+    download_dict = _download_payload(download_dict)
 
     filename = download_dict.get("filename", "download.txt")
     store_id = f"{component_id}_download_store"
@@ -1546,8 +1577,9 @@ def _friendly_error_message(error_text):
     if "memoryerror" in lower:
         return "The operation ran out of memory. Try with smaller inputs or data."
 
-    # Fallback: capitalize first letter
-    return error_text.capitalize() if error_text else "An unexpected error occurred."
+    # Fallback: capitalize the first letter only. str.capitalize() lowercased
+    # the rest, mangling code in the message ("DataFrame" -> "dataframe").
+    return error_text[:1].upper() + error_text[1:] if error_text else "An unexpected error occurred."
 
 
 def _get_error_notification_component(error_text, title="Something went wrong",

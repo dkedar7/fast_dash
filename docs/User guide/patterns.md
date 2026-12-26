@@ -118,8 +118,31 @@ Here's how to set the desired components using return type hints:
 | Image | `PIL.Image.Image` | `def my_func(...) -> PIL.Image.Image:` |
 | Matplotlib figure | `plt.Figure` | `def my_func(...) -> plt.Figure:` |
 | Plotly graph | Built-in component `Graph` | `def my_func(...) -> Graph:` |
-| Pandas Dataframe | `pd.DataFrame` or built-in component `Table`. Using `Table` lets you set the pagination page size using `Table(page_size=20)` | `def my_func(...) -> pd.DataFrame:` or `def my_func(...) -> Table:` or `def my_func(...) -> Table(page_size=20):` |
+| Pandas Dataframe | `pd.DataFrame` or built-in component `Table`. Using `Table` lets you set the pagination page size using `Table(page_size=20)`. A labeled index (from `groupby`, `pivot`, `describe`) shows as the first column(s) | `def my_func(...) -> pd.DataFrame:` or `def my_func(...) -> Table:` or `def my_func(...) -> Table(page_size=20):` |
+| File download | Built-in component `Download`. See [below](#offering-a-download) for what to return | `def my_func(...) -> Download:` |
 | Conversation (chat) | Built-in component `Chat`. Output must be formatted as a dictionary in the format `{"query": query, "response": response}` | `def my_func(...) -> Chat:` |
+
+### Offering a download
+
+A `Download` output renders a button that saves a file when clicked. Return
+one of:
+
+```python
+from dash import dcc
+from fast_dash import Download, fastdash
+import pandas as pd
+
+@fastdash
+def export(rows: int = 5) -> Download:
+    df = pd.DataFrame({"n": range(rows)})
+    report = dcc.send_data_frame(df.to_csv, "report.csv")
+    return report
+    # or: dict(content=df.to_csv(index=False), filename="report.csv")
+    # or: dcc.send_bytes(xlsx_bytes, "report.xlsx")   (bytes content works in a dict too)
+    # or: df                                           (saved as data.csv)
+```
+
+Any other value shows an error naming these shapes.
 
 ## 3. Arranging output components
 
@@ -296,7 +319,10 @@ The first argument to `depends_on` is the **parameter name** of the parent input
 - a **dict** like `{"data": [...], "value": ...}` — sets either or both;
 - a **scalar** — sets just the dependent's value (e.g. derived numbers, prefilled text).
 
-If the resolver raises an exception, no update fires. Chains work: `A → B → C` is just two `depends_on` declarations.
+A `pd.DataFrame` parent reaches the resolver as the parsed DataFrame, so
+`depends_on("df", lambda df: list(df.columns))` offers the uploaded CSV's
+columns. If the resolver raises an exception, no update fires and a warning
+naming the resolver is logged. Chains work: `A → B → C` is just two `depends_on` declarations.
 
 ## 6. Multi-step pipelines
 

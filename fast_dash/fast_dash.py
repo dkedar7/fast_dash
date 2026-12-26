@@ -2523,7 +2523,10 @@ class FastDash(ChatAppMixin):
             """
             function(n_clicks, data) {
                 if (!n_clicks || !data) { return dash_clientside.no_update; }
-                return data;
+                // dcc.Download fires only when its data is a new object, so
+                // the stored dict returned again did nothing: one download per
+                // Run however many clicks (#468). A copy fires every click.
+                return Object.assign({}, data);
             }
             """,
             Output(download_id, "data"),
