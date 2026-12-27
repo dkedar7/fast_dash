@@ -2915,19 +2915,22 @@ _PENDING_IMAGES = contextvars.ContextVar("fastdash_pending_images", default=None
 
 def _attach_images(raw: dict, outputs: dict) -> None:
     """Queue each image output as an image block and point its JSON entry at it."""
-    from fast_dash.utils import _image_for_mcp
+    from fast_dash.utils import _image_for_mcp_detail
 
     pending = _PENDING_IMAGES.get()
     if pending is None:
         return                   # not inside a patched tool call: JSON only
     for cid, value in raw.items():
-        img = _image_for_mcp(value)
-        if img is None:
+        found = _image_for_mcp_detail(value)
+        if found is None:
             continue
-        pending.append((cid, *img))
+        b64, mime, note = found
+        if b64 is not None:
+            pending.append((cid, b64, mime))
+        # Always say what happened: attached, downscaled, or why not (#483).
         entry = outputs.get(cid)
         if isinstance(entry, dict):
-            outputs[cid] = {**entry, "image": "attached as an image content block"}
+            outputs[cid] = {**entry, "image": note or "attached as an image content block"}
 
 
 def _patch_tool_images() -> None:

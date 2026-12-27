@@ -1,4 +1,22 @@
-# Release 0.7.50
+# Release
+
+## Unreleased
+
+### Fixed
+- **An agent sees a large image output** (#483). An image over the MCP
+  image limit (about 3 MB, so any ordinary photo) was dropped from `invoke`
+  and `get_invocation` without a word. It is now sent downscaled to 1568
+  pixels on its longest side (as a JPEG when a PNG is still too big), and
+  its JSON `"image"` entry says so. When no image can be attached,
+  `"image"` gives the reason. The AI agents guide documents the limit.
+- **Image outputs in any PIL mode render** (#468). CMYK (common in
+  print-ready JPEGs), `F`, `PA`, `RGBX` and other modes PNG can't store
+  failed in the browser with "cannot write mode CMYK as PNG" and gave an
+  agent no image. They are converted first: transparent modes to RGBA,
+  `F` and `I` stretched to the full grey range as `imshow` does, the rest
+  to RGB.
+- **An `Annotated[int, range(...)]` slider shows its value and its ends**
+  without a hover (#468), as the `= range(...)` slider already did.
 
 ## 0.7.50 (2026-12-26)
 
