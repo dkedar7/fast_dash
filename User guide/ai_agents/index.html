@@ -1150,6 +1150,14 @@ vision-capable agent sees just as the user does. Its JSON entry keeps the
 shape (<code>{"type": "Image", "size": [...], "image": "attached as an image content
 block"}</code>), and the image block follows a text block naming the output id.
 <code>describe_app</code> reports the shape only.</p>
+<p>An image block can be at most about 3 MB (4,000,000 base64 characters), and
+an ordinary photo is bigger than that as a PNG. Such an image is sent
+downscaled to at most 1568 pixels on its longest side, as a JPEG if a PNG
+is still too big, and <code>"image"</code> says so: <code>"attached as an image content
+block, downscaled from 4032x3024 to 1568x1176 as JPEG to fit the MCP image
+size limit (about 3 MB)"</code>. The browser still shows the full image. When no
+image can be attached, <code>"image"</code> gives the reason instead, starting with
+<code>"not attached:"</code>.</p>
 <h3 id="discover-the-contract">Discover the contract</h3>
 <p>Call <strong><code>describe_app()</code></strong> to learn the exact input ids, their Python types,
 defaults, allowed options and <strong>current values</strong>, plus what a run produces — and
