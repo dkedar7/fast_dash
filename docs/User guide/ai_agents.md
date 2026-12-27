@@ -230,6 +230,15 @@ shape (`{"type": "Image", "size": [...], "image": "attached as an image content
 block"}`), and the image block follows a text block naming the output id.
 `describe_app` reports the shape only.
 
+An image block can be at most about 3 MB (4,000,000 base64 characters), and
+an ordinary photo is bigger than that as a PNG. Such an image is sent
+downscaled to at most 1568 pixels on its longest side, as a JPEG if a PNG
+is still too big, and `"image"` says so: `"attached as an image content
+block, downscaled from 4032x3024 to 1568x1176 as JPEG to fit the MCP image
+size limit (about 3 MB)"`. The browser still shows the full image. When no
+image can be attached, `"image"` gives the reason instead, starting with
+`"not attached:"`.
+
 ### Discover the contract
 
 Call **`describe_app()`** to learn the exact input ids, their Python types,

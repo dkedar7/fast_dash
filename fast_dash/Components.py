@@ -1324,7 +1324,15 @@ def _resolve_typing_hint(hint, default_value=None):
             default = default_value if default_value is not None else metadata.start
             return _ResolvedHint(
                 component=Fastify(
-                    dmc.Slider(min=low, max=high, step=step, value=default),
+                    # Show the value and the ends without a hover, like the
+                    # `= range(...)` slider does (#468).
+                    dmc.Slider(
+                        min=low, max=high, step=step, value=default,
+                        labelAlwaysOn=True,
+                        marks=[{"value": low, "label": str(low)},
+                               {"value": high, "label": str(high)}],
+                        mt="xl", mb="lg", mx="md",  # room for the end labels
+                    ),
                     "value",
                     tag="Numeric",
                 ),

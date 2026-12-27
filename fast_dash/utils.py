@@ -348,11 +348,36 @@ def _pil_to_b64(img):
         str: Base64 string of the input image
     """
     buffered = BytesIO()
-    img.save(buffered, format="PNG")
+    try:
+        img.save(buffered, format="PNG")
+    except OSError:
+        # PNG can't store CMYK, F, PA, RGBX and friends (#468): convert.
+        buffered = BytesIO()
+        _png_storable(img).save(buffered, format="PNG")
     img_str = base64.b64encode(buffered.getvalue()).decode("utf-8")
     img_str = f"data:image/png;base64,{img_str}"
 
     return img_str
+
+
+def _png_storable(img):
+    """A copy of ``img`` in a mode PNG can store.
+
+    Numeric single-band images (``F``, ``I``) are stretched from their minimum
+    to their maximum onto 0-255 grey, as matplotlib's ``imshow`` does; images
+    with transparency become RGBA, everything else (CMYK, YCbCr, ...) RGB.
+    """
+    if img.mode in ("F", "I") or img.mode.startswith("I;"):
+        if img.mode != "F":
+            img = img.convert("F")
+        lo, hi = img.getextrema()
+        scale = 255.0 / (hi - lo) if hi > lo else 0.0
+        return img.point(lambda v: v * scale - lo * scale).convert("L")
+    if img.mode == "La":
+        return img.convert("LA")
+    if "A" in img.mode or "a" in img.mode:
+        return img.convert("RGBA")
+    return img.convert("RGB")
 
 
 def _b64_to_pil(img_str):
@@ -625,8 +650,13 @@ def _figure_for_mcp(fig):
 
 
 # Largest image (base64 characters) handed to an agent as an image block;
-# past it the agent gets the shape stub alone.
+# past it the image is downscaled to fit (#483).
 MCP_IMAGE_CAP = 4_000_000
+
+# Longest side of a downscaled image: what vision models resize to anyway.
+MCP_IMAGE_MAX_SIDE = 1568
+
+_MCP_LIMIT_TEXT = "the MCP image size limit (about 3 MB)"
 
 
 def _image_for_mcp(value):
@@ -634,6 +664,19 @@ def _image_for_mcp(value):
 
     Covers what an ``Image`` output renders: a PIL image, a matplotlib figure,
     or a ``data:image/...;base64,`` string (#312).
+    """
+    found = _image_for_mcp_detail(value)
+    if found is None or found[0] is None:
+        return None
+    return found[0], found[1]
+
+
+def _image_for_mcp_detail(value):
+    """``(base64, mime, note)`` for an image output, or None if it isn't one.
+
+    ``base64`` is None when nothing can be attached; ``note`` then says why.
+    An image over ``MCP_IMAGE_CAP`` is sent downscaled, and ``note`` says so
+    (#483). Otherwise ``note`` is None.
     """
     url = None
     try:
@@ -643,14 +686,48 @@ def _image_for_mcp(value):
             url = _mpl_to_b64(value)
         elif isinstance(value, str) and value.startswith("data:image/") and ";base64," in value:
             url = value
-    except Exception:            # noqa: BLE001 - an unrenderable image stays a stub
-        return None
-    if not url:
-        return None
+        else:
+            return None
+    except Exception as exc:     # noqa: BLE001 - say why, don't fail the run
+        return None, None, f"not attached: the image could not be rendered ({type(exc).__name__}: {exc})"
     header, b64 = url.split(",", 1)
-    if len(b64) > MCP_IMAGE_CAP:
-        return None
-    return b64, header.split(":", 1)[1].split(";", 1)[0]
+    mime = header.split(":", 1)[1].split(";", 1)[0]
+    if len(b64) <= MCP_IMAGE_CAP:
+        return b64, mime, None
+    return _downscale_for_mcp(value if isinstance(value, PIL.Image.Image) else b64)
+
+
+def _downscale_for_mcp(source):
+    """Fit an oversized image under ``MCP_IMAGE_CAP``: ``(b64, mime, note)``."""
+    try:
+        img = source if isinstance(source, PIL.Image.Image) else PIL.Image.open(BytesIO(base64.b64decode(source)))
+        img.load()
+        size = "%dx%d" % img.size
+        small = img.copy()
+        small.thumbnail((MCP_IMAGE_MAX_SIDE, MCP_IMAGE_MAX_SIDE))
+        b64 = _pil_to_b64(small).split(",", 1)[1]
+        mime, kind = "image/png", ""
+        if len(b64) > MCP_IMAGE_CAP:
+            # A photo-like image is still too big as PNG: JPEG it.
+            flat = _png_storable(small) if small.mode not in ("RGB", "L", "RGBA", "LA", "P", "1") else small
+            if flat.mode in ("RGBA", "LA", "P"):
+                flat = flat.convert("RGBA")
+                bg = PIL.Image.new("RGB", flat.size, "white")
+                bg.paste(flat, mask=flat.getchannel("A"))
+                flat = bg
+            elif flat.mode != "RGB":
+                flat = flat.convert("RGB")
+            buf = BytesIO()
+            flat.save(buf, format="JPEG", quality=85)
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            mime, kind = "image/jpeg", " as JPEG"
+        if len(b64) > MCP_IMAGE_CAP:
+            raise ValueError("still too large after downscaling")
+    except Exception:            # noqa: BLE001 - e.g. an SVG data URL
+        return None, None, f"not attached: over {_MCP_LIMIT_TEXT}"
+    note = ("attached as an image content block, downscaled from %s to %dx%d%s "
+            "to fit %s" % (size, small.size[0], small.size[1], kind, _MCP_LIMIT_TEXT))
+    return b64, mime, note
 
 
 # The React major each dash-mantine-components major needs at least. DMC 3
