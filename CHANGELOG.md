@@ -1,6 +1,6 @@
-# Release
+# Release 0.7.51
 
-## Unreleased
+## 0.7.51 (2026-12-27)
 
 ### Fixed
 - **An agent sees a large image output** (#483). An image over the MCP
