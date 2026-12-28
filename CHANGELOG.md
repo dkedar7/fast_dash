@@ -1,4 +1,25 @@
-# Release 0.7.51
+# Release
+
+## Unreleased
+
+### Fixed
+- **An untouched `Optional` dropdown or date passes `None`** (#487).
+  `Optional[Literal[...]] = None` and `Optional[SomeEnum] = None` started
+  on the first option and `Optional[datetime.date] = None` on today, so a
+  filter nobody set was applied anyway. They now start empty and can be
+  cleared. Over MCP, their choices are in `describe_app` again, and
+  `invoke` rejects a value outside them.
+- **`int | None` is the same input as `Optional[int]`** (#488). The `|`
+  spelling fell through to a text area and handed the callback a string
+  (so `5 * 2` gave `'55'` in the browser and `10` over MCP).
+- **`Annotated[float, [0.1, 0.2]]` passes the option itself** (#468), not
+  its string, in the browser and over MCP, as `Literal` already did.
+- **A `functools.partial` or a callable object works as a callback**
+  (#468). It failed with `AttributeError: ... has no attribute
+  '__name__'`; the app is now named after the wrapped function or class.
+- **`*args` and `**kwargs` no longer become "Args" and "Kwargs" text
+  boxes** (#468). They are left out of the form; parameters after `*args`
+  are passed by keyword.
 
 ## 0.7.51 (2026-12-27)
 
