@@ -1,6 +1,6 @@
-# Release
+# Release 0.7.52
 
-## Unreleased
+## 0.7.52 (2026-12-28)
 
 ### Fixed
 - **An untouched `Optional` dropdown or date passes `None`** (#487).
