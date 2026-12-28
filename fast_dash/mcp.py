@@ -1829,7 +1829,7 @@ def _value_kind(value):
         pass
     try:
         import pandas as pd
-        if isinstance(value, pd.DataFrame):
+        if isinstance(value, (pd.DataFrame, pd.Series)):
             return _OUTPUT_KIND["DataTable"]
     except Exception:            # noqa: BLE001
         pass

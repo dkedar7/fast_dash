@@ -77,3 +77,39 @@ def test_issue_repro_over_invoke_and_the_ui_transform():
     from fast_dash.utils import _transform_outputs
     rows = _transform_outputs([_sales()], app.output_tags, app.outputs_with_ids, 0)[0]
     assert rows[0] == {"city": "A", "sales": 3}
+
+
+def _sales_series() -> pd.DataFrame:
+    # A single-column groupby returns a Series even for a table output (#490).
+    return _sales()["sales"]
+
+
+def test_series_renders_the_same_rows_as_a_dataframe():
+    from fast_dash.utils import _transform_outputs
+
+    app = FastDash(callback_fn=_sales_series)
+    rows = _transform_outputs([_sales_series()], app.output_tags, app.outputs_with_ids, 0)[0]
+    assert isinstance(rows, list)
+    assert rows == _df_records(_sales())
+
+
+def test_series_keeps_labels_over_invoke_and_in_history():
+    pytest.importorskip("dash.mcp")
+    from tests.test_mcp_contract_accuracy import _mcp
+
+    call = _mcp(FastDash(callback_fn=_sales_series, mcp_server=True))
+    result = call("invoke")
+    table = next(iter(result["outputs"].values()))
+    assert table["columns"] == ["city", "sales"]
+    assert table["records"] == _df_records(_sales())
+    history = call("get_invocation", {"index": result["history_index"]})
+    summary = next(iter(history["outputs_summary"].values()))
+    assert summary["columns"] == table["columns"]
+
+
+@pytest.mark.parametrize("name,column", [(None, "value"), (0, "0")])
+def test_series_column_matches_its_record_keys_without_a_default_index(name, column):
+    series = pd.Series([3, 5], name=name)
+    assert _as_child_component(series).data == [{column: 3}, {column: 5}]
+    assert _jsonify_for_mcp(series)["columns"] == [column]
+    assert series.name == name
