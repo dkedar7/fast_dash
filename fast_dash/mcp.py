@@ -434,6 +434,25 @@ def _handle_cancel_notification(data):
 
 def _drain_cancellable(gen, push, cancel):
     """``_drain_generator`` that stops at a yield once ``cancel`` is set."""
+    if inspect.isasyncgen(gen):
+        from fast_dash.utils import _run_async_coro
+
+        async def _drain_async_cancellable():
+            last = None
+            try:
+                if cancel.is_set():
+                    return _CANCELLED
+                async for last in gen:
+                    if push is not None:
+                        push(last)
+                    if cancel.is_set():
+                        return _CANCELLED
+                return last
+            finally:
+                await gen.aclose()
+
+        return _run_async_coro(_drain_async_cancellable)
+
     last = None
     if cancel.is_set():
         gen.close()
@@ -2571,19 +2590,22 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
             from fast_dash.utils import _drain_generator
             result = fd.callback_fn(**kwargs)
             progress = _PROGRESS.get()
-            push = None
-            if progress is not None and inspect.isgenerator(result):
+            if progress is not None and (inspect.isgenerator(result) or inspect.isasyncgen(result)):
                 # The caller asked for progress: each yielded frame goes out as
                 # a notification while the run goes on (#371).
                 frame_secrets = _secret_values(fd, state)
 
-                def push(frame):
+                def _push(frame):
                     try:
                         progress(_progress_message(fd, frame, frame_secrets))
                     except Exception:  # noqa: BLE001 - progress never breaks a run
                         pass
+
+                push = _push
+            else:
+                push = None
             cancel = _CANCEL.get()
-            if cancel is not None and inspect.isgenerator(result):
+            if cancel is not None and (inspect.isgenerator(result) or inspect.isasyncgen(result)):
                 result = _drain_cancellable(result, push, cancel)  # #420
             else:
                 result = _drain_generator(result, push=push)  # #207

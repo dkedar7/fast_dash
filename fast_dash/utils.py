@@ -1,11 +1,14 @@
 """
 Utility functions
 """
+import asyncio
 import base64
+import contextvars
 import copy
 import datetime
 import functools
 import inspect
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 
 import dash
@@ -1704,17 +1707,46 @@ def _infer_variable_names(func, upper_case=False):
     return _names_from_return(s, upper_case=upper_case)
 
 
+async def _drain_async_result(result, push=None):
+    """Await a coroutine/awaitable and drain any async generator to completion."""
+    if inspect.isawaitable(result):
+        result = await result
+    if inspect.isasyncgen(result):
+        last = None
+        try:
+            async for last in result:
+                if push is not None:
+                    push(last)
+        finally:
+            await result.aclose()
+        return last
+    return result
+
+
+def _run_async_coro(coro_fn, *args, **kwargs):
+    """Run an async helper synchronously, safe inside an active event loop."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro_fn(*args, **kwargs))
+
+    ctx = contextvars.copy_context()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(ctx.run, asyncio.run, coro_fn(*args, **kwargs)).result()
+
+
 def _drain_generator(result, push=None):
-    """Run a ``yield``-ing callback to completion and return its last value.
+    """Run an ``async def`` or ``yield``-ing callback to completion.
 
-    A generator callback returns an un-run generator object, which used to go
-    straight to Dash (a 500: "generator is not JSON serializable", #212) or back
-    over MCP as a repr (#207). Drain it instead: every yielded value is handed
-    to ``push`` (the live stream on a ``stream=True`` UI Run) and the last one
-    is the Run's result, so the UI and an agent end on the same output.
+    A coroutine or generator callback returns an un-run object, which used to
+    go straight to Dash (a 500: "not JSON serializable", #212 / #489) or back
+    over MCP as a repr (#207 / #489). Await coroutines and drain sync/async
+    generators instead: every yielded value is handed to ``push`` (the live
+    stream on a ``stream=True`` UI Run) and the last one is the Run's result,
+    so the UI and an agent end on the same output.
     """
-    import inspect
-
+    if inspect.isawaitable(result) or inspect.isasyncgen(result):
+        result = _run_async_coro(_drain_async_result, result, push)
     if not inspect.isgenerator(result):
         return result
     last = None
