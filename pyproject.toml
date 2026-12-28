@@ -2,8 +2,6 @@
 [project]
 name = "fast_dash"
 version = "0.7.51"
-homepage = "https://github.com/dkedar7/fast_dash"
-documentation = "https://docs.fastdash.app"
 description = "Turn your Python functions into interactive web applications. Fast Dash is an innovative way to build and deploy your Python code as interactive apps with minimal changes to your original code."
 keywords = ["webdevelopment", "python", "machine-learning", "data-science", "data-visualization", "dash"]
 authors = [
@@ -45,6 +43,12 @@ dependencies = [
     "dash-socketio (>=1.1.1,<2.0.0)",
     "flask-socketio (>=5.5.1,<6.0.0)",
 ]
+
+[project.urls]
+Homepage = "https://github.com/dkedar7/fast_dash"
+Documentation = "https://docs.fastdash.app"
+Issues = "https://github.com/dkedar7/fast_dash/issues"
+Changelog = "https://github.com/dkedar7/fast_dash/blob/release/CHANGELOG.md"
 
 [project.optional-dependencies]
 test = [
