@@ -28,6 +28,7 @@ from .Components import (
 )
 
 from .utils import (
+    _plain_callable,
     _register_upload_labels,
     _warn_on_react_mismatch,
     _warn_no_socket,
@@ -562,6 +563,17 @@ class FastDash(ChatAppMixin):
                 "functions), `steps` (a list of step functions), or an agent in "
                 "`chat=`. Got neither."
             )
+
+        # partials, callable objects and *args/**kwargs functions get a plain
+        # function face, so every introspection site below just works (#468).
+        # Explicit inputs= may feed *args/**kwargs, so those stay then.
+        _keep = inputs is not None
+        if isinstance(callback_fn, list):
+            callback_fn = [_plain_callable(f, _keep) for f in callback_fn]
+        elif callback_fn is not None:
+            callback_fn = _plain_callable(callback_fn, _keep)
+        if self.is_steps:
+            steps = self.steps = [_plain_callable(f, _keep) for f in steps]
 
         # Detect multi-function mode (suppressed if steps mode is active)
         self.is_multi = isinstance(callback_fn, list) and not self.is_steps

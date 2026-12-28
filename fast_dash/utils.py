@@ -1481,7 +1481,7 @@ def _transform_inputs(inputs, tags, components=None):
         elif tag == "Enum":
             transformed_inputs.append(_coerce_enum(inp, comp))
 
-        elif tag == "Literal":
+        elif tag in ("Literal", "Annotated"):
             transformed_inputs.append(_coerce_literal(inp, comp))
 
         elif tag == "Dictionary":
@@ -1500,6 +1500,82 @@ class MissingInputError(ValueError):
     """A required input -- no default, and a hint that doesn't allow None --
     was left empty. Raised before the callback runs, so the user sees which
     input to fill instead of an error from inside their own code (#463)."""
+
+
+_VAR_KINDS = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+
+
+def _plain_callable(fn, keep_varargs=False):
+    """``fn`` as a plain function a form can be built from (#468).
+
+    A ``functools.partial`` or an object with ``__call__`` has no ``__name__``
+    (FastDash failed with an AttributeError), and ``*args`` / ``**kwargs``
+    became "Args" / "Kwargs" text boxes. Those get a wrapper with a name,
+    resolved hints and only the parameters a form can fill. Anything else,
+    including agents and graphs (which have ``invoke``), comes back as is.
+
+    With ``keep_varargs`` (explicit ``inputs=`` may feed ``*args`` /
+    ``**kwargs``), variadic parameters stay and are passed straight through.
+    """
+    if inspect.isfunction(fn) or inspect.ismethod(fn):
+        if keep_varargs:
+            return fn
+        try:
+            sig = inspect.signature(fn)
+        except (TypeError, ValueError):
+            return fn
+        if not any(p.kind in _VAR_KINDS for p in sig.parameters.values()):
+            return fn
+        hint_src, name, doc = fn, fn.__name__, fn.__doc__
+    elif isinstance(fn, functools.partial):
+        inner = fn.func
+        while isinstance(inner, functools.partial):
+            inner = inner.func
+        name = getattr(inner, "__name__", type(inner).__name__)
+        hint_src, doc = inner, inner.__doc__
+        if not (inspect.isfunction(inner) or inspect.ismethod(inner)):
+            hint_src = type(inner).__call__
+    elif (callable(fn) and not isinstance(fn, type) and not hasattr(fn, "__name__")
+          and not hasattr(fn, "invoke")):
+        name, doc, hint_src = type(fn).__name__, type(fn).__doc__, type(fn).__call__
+    else:
+        return fn
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return fn
+    try:
+        import typing
+        hints = typing.get_type_hints(hint_src, include_extras=True)
+    except Exception:            # noqa: BLE001 - unresolvable hints: keep raw ones
+        hints = {}
+    params = [p.replace(annotation=hints.get(p.name, p.annotation))
+              for p in sig.parameters.values()
+              if keep_varargs or p.kind not in _VAR_KINDS]
+    ret = hints.get("return", sig.return_annotation)
+    new_sig = sig.replace(parameters=params, return_annotation=ret)
+    positional = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+
+    def wrapper(*args, **kwargs):
+        if keep_varargs:
+            return fn(*args, **kwargs)
+        bound = new_sig.bind(*args, **kwargs)
+        bound.apply_defaults()
+        pos = [bound.arguments[p.name] for p in params if p.kind in positional]
+        kw = {p.name: bound.arguments[p.name] for p in params if p.kind not in positional}
+        return fn(*pos, **kw)
+
+    wrapper.__name__ = wrapper.__qualname__ = name
+    wrapper.__doc__ = doc
+    wrapper.__module__ = getattr(hint_src, "__module__", None) or wrapper.__module__
+    wrapper.__signature__ = new_sig
+    annotations = {p.name: p.annotation for p in params
+                   if p.annotation is not inspect.Parameter.empty and not isinstance(p.annotation, str)}
+    if ret is not inspect.Signature.empty and not isinstance(ret, str):
+        annotations["return"] = ret
+    wrapper.__annotations__ = annotations
+    wrapper._fastdash_wrapped = fn
+    return wrapper
 
 
 def _accepts_none(fn, param):

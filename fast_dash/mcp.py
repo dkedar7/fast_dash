@@ -845,7 +845,7 @@ def _coerce_for_callback(fd, kwargs):
         tag = getattr(comp, "tag", None)
         if tag == "Enum":
             kwargs[key] = _coerce_enum(value, comp)
-        elif tag == "Literal":
+        elif tag in ("Literal", "Annotated"):
             kwargs[key] = _coerce_literal(value, comp)
         elif tag == "Dictionary":
             kwargs[key] = _coerce_dict(value, comp)         # #231
@@ -1014,6 +1014,7 @@ def _annotation_options(annotation):
     """Allowed values for a Literal / Enum / Annotated[T, [...]] hint, else None."""
     try:
         import enum
+        import types
         import typing
         if typing.get_origin(annotation) is typing.Literal:
             # Match the UI Select, which is built with str(o) options — so an
@@ -1035,6 +1036,12 @@ def _annotation_options(annotation):
             # Annotated[T, ...] with non-option metadata (e.g. a range for a
             # Slider): fall back to the wrapped type's own options.
             return _annotation_options(typing.get_args(annotation)[0])
+        # Optional[Literal[...]] / Enum | None: the choices of the wrapped
+        # type, or invoke accepted any string (#487).
+        if typing.get_origin(annotation) in (typing.Union, types.UnionType):
+            inner = [a for a in typing.get_args(annotation) if a is not type(None)]
+            if len(inner) == 1:
+                return _annotation_options(inner[0])
     except Exception:
         pass
     return None
