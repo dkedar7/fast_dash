@@ -1272,24 +1272,31 @@ class _ResolvedHint:
     nullable: bool = False
 
 
-def _resolve_typing_hint(hint, default_value=None):
+def _select(options, default, start_empty, tag):
+    """A dropdown; an Optional one with a None default starts empty (#487)."""
+    if start_empty:
+        return Fastify(dmc.Select(data=options, value=None, clearable=True), "value", tag=tag)
+    return Fastify(dmc.Select(data=options, value=default), "value", tag=tag)
+
+
+def _resolve_typing_hint(hint, default_value=None, nullable=False):
     """
     Pre-process a type hint that may be a typing generic.
     Returns a _ResolvedHint with either a pre-built component or a base_type
     that can be fed into the existing inference pipeline.
+
+    ``nullable`` is set inside ``Optional[...]``: there a ``None`` default
+    means "nothing chosen", so a dropdown starts empty (#487).
     """
     origin = get_origin(hint)
     args = get_args(hint)
+    start_empty = nullable and default_value is None
 
     # Literal["a", "b", "c"] -> Select dropdown
     if origin is Literal:
         options = [str(o) for o in args]
         default = str(default_value) if default_value is not None and str(default_value) in options else options[0] if options else None
-        component = Fastify(
-            dmc.Select(data=options, value=default),
-            "value",
-            tag="Literal",
-        )
+        component = _select(options, default, start_empty, "Literal")
         # Remember the raw members: the widget can only carry the option
         # string, but the callback's hint promises the member, so the
         # transform layer needs them to map "2" back to 2 (issue #235).
@@ -1302,11 +1309,7 @@ def _resolve_typing_hint(hint, default_value=None):
     if isinstance(hint, type) and issubclass(hint, enum.Enum):
         members = [str(e.value) for e in hint]
         default = str(default_value.value) if isinstance(default_value, enum.Enum) else members[0] if members else None
-        component = Fastify(
-            dmc.Select(data=members, value=default),
-            "value",
-            tag="Enum",
-        )
+        component = _select(members, default, start_empty, "Enum")
         # Remember the Enum class: the widget can only carry the option string,
         # but the callback's type hint promises the *member*, so the transform
         # layer needs the class to map "red" back to Color.RED (issue #181).
@@ -1342,22 +1345,21 @@ def _resolve_typing_hint(hint, default_value=None):
         if isinstance(metadata, list):
             options = [str(o) for o in metadata]
             default = str(default_value) if default_value is not None and str(default_value) in options else options[0] if options else None
-            return _ResolvedHint(
-                component=Fastify(
-                    dmc.Select(data=options, value=default),
-                    "value",
-                    tag="Annotated",
-                ),
-            )
+            component = _select(options, default, start_empty, "Annotated")
+            # Hand the callback the option itself, not its string: an
+            # Annotated[float, [0.1, 0.2]] got '0.1' (#468).
+            component.literal_options = list(metadata)
+            return _ResolvedHint(component=component)
 
         # Annotated[T, <unknown>] -> resolve inner type
-        return _resolve_typing_hint(inner_type, default_value)
+        return _resolve_typing_hint(inner_type, default_value, nullable)
 
-    # Optional[T] i.e. Union[T, None] -> unwrap to T
-    if origin is Union:
+    # Optional[T] / Union[T, None] / T | None -> unwrap to T. `int | None` is a
+    # types.UnionType, not a typing.Union, and fell through to text (#488).
+    if origin is Union or origin is types.UnionType:
         non_none_args = [a for a in args if a is not type(None)]
         if len(non_none_args) == 1:
-            resolved = _resolve_typing_hint(non_none_args[0], default_value)
+            resolved = _resolve_typing_hint(non_none_args[0], default_value, True)
             resolved.nullable = True
             return resolved
         if non_none_args:
@@ -1815,9 +1817,11 @@ def _get_component_from_input(hint, default_value=None, name=None):
 
         else:
             component = Fastify(
+                # Optional[date] = None starts empty, not on today (#487).
                 dcc.DatePickerSingle(
                     display_format="MMM DD, YYYY",
-                    date=datetime.date.today(),
+                    date=None if resolved.nullable and default_value is None else datetime.date.today(),
+                    clearable=bool(resolved.nullable),
                     style={"width": "100%"},
                 ),
                 "date",
