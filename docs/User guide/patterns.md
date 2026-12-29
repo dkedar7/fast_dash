@@ -1,3 +1,8 @@
+---
+title: Inputs, outputs and layouts
+description: Which type hint gives which input or output, how to arrange results, and patterns for tabs, dependent dropdowns, multi-step apps and streaming.
+---
+
 # Usage Patterns
 
 Fast Dash helps build and deploy Proof of Concept (POC) applications lightning fast while having

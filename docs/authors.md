@@ -1,3 +1,8 @@
+---
+title: Authors
+description: Who builds Fast Dash.
+---
+
 # Credits
 
 ## Development Lead
