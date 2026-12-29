@@ -1,6 +1,6 @@
-# Release
+# Release 0.7.53
 
-## Unreleased
+## 0.7.53 (2026-12-29)
 
 ### Fixed
 - **Plain Python values show readably in a text output** (#495). A list
