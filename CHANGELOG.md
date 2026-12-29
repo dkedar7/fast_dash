@@ -1,4 +1,14 @@
-# Release 0.7.52
+# Release
+
+## Unreleased
+
+### Fixed
+- **Plain Python values show readably in a text output** (#495). A list
+  ran together (`[3, 14, 15]` showed as `31415`), `True` and sets showed
+  nothing (a set was a 500), and a dict or list of dicts crashed the render,
+  all without an error. A `bool` or `set` now shows as its text, a flat
+  list as JSON, and a dict or nested list as indented JSON. Strings,
+  numbers and Dash components (or lists of them) are unchanged.
 
 ## 0.7.52 (2026-12-28)
 

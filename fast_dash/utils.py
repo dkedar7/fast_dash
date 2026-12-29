@@ -6,6 +6,8 @@ import copy
 import datetime
 import functools
 import inspect
+import json
+import numbers
 from io import BytesIO
 
 import dash
@@ -19,6 +21,7 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 import PIL
 import plotly.graph_objects as go
+import numpy as np
 import pandas as pd
 import warnings
 import re
@@ -1285,6 +1288,61 @@ def _as_child_component(value):
     return None
 
 
+def _is_plain_child(value):
+    """True for what React renders sensibly as ``children`` as it is."""
+    if value is None or isinstance(value, (str, Patch)):
+        return True
+    if isinstance(value, (bool, np.bool_)):
+        return False                 # React draws nothing for a boolean
+    if isinstance(value, (numbers.Number, np.number)):
+        return True
+    if isinstance(value, dash.development.base_component.Component):
+        return True
+    if isinstance(value, (list, tuple)):
+        # A list of components (with text between them) is a layout; a list
+        # of plain values is data that React would run together.
+        return any(isinstance(v, dash.development.base_component.Component) for v in value) and all(
+            isinstance(v, (str, numbers.Number, dash.development.base_component.Component)) or v is None
+            for v in value)
+    return False
+
+
+def _as_text_child(value):
+    """Readable ``children`` for a plain Python value React can't show (#495).
+
+    A list rendered run together (``[3, 14, 15]`` as ``31415``), a boolean or
+    a set showed nothing, and a dict crashed the render, all without an
+    error. Booleans and sets become their text, a flat list its JSON, and a
+    dict or nested list indented JSON in a ``<pre>`` block.
+    """
+    if _is_plain_child(value):
+        return value
+    if isinstance(value, (bool, np.bool_, set, frozenset)):
+        return str(bool(value) if isinstance(value, np.bool_) else value)
+    if isinstance(value, (list, tuple, dict)):
+        flat = isinstance(value, (list, tuple)) and all(
+            v is None or isinstance(v, (str, numbers.Number, np.generic)) for v in value)
+        try:
+            text = json.dumps(value, indent=None if flat else 2, default=_json_default)
+        except (TypeError, ValueError):
+            text = repr(value)
+        if flat:
+            return text
+        return html.Pre(text, className="fd-json-output",
+                        style={"whiteSpace": "pre-wrap", "textAlign": "left", "margin": 0,
+                               "fontSize": "0.9rem", "fontWeight": 400, "lineHeight": 1.45})
+    return str(value)
+
+
+def _json_default(obj):
+    """``json.dumps`` fallback: numpy scalars as numbers, the rest as text."""
+    if isinstance(obj, np.generic):
+        return obj.item()
+    if isinstance(obj, (set, frozenset)):
+        return sorted(obj, key=str)
+    return str(obj)
+
+
 def _get_transform_function(output, tag, component_id, counter, partial_update=False, stream=False, component_property=None):
     "Utility for _transform_outputs. Defines the transform function to be applied to a Fast component's property."
 
@@ -1299,6 +1357,8 @@ def _get_transform_function(output, tag, component_id, counter, partial_update=F
         child = _as_child_component(output)
         if child is not None:
             return lambda _value: child
+        if not _is_plain_child(output):
+            return _as_text_child                                 # #495
 
     subclass = type(output)
     _transform_mapper = {plt.Figure: _mpl_to_b64,
