@@ -1,3 +1,10 @@
+---
+title: "Fast Dash: Python web apps from your functions"
+description: Fast Dash is an open-source Python library that turns a function into a web app with one decorator. Type hints become the inputs and outputs. No front-end code.
+---
+
+# Fast Dash
+
 {%
     include-markdown "../README.md"
     end="<!-- film:start -->"

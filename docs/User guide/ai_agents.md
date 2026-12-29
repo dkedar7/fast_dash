@@ -1,3 +1,8 @@
+---
+title: Let AI agents use your Python app (MCP)
+description: Add mcp_server=True and an AI agent such as Claude Code or Cursor can read your app's inputs, set them, run it and see the result, next to the web page.
+---
+
 # Drive your app with AI agents (MCP)
 
 *New in 0.3.0.*

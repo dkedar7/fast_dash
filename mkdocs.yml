@@ -1,5 +1,5 @@
 site_name: Fast Dash
-site_description: Fast Dash is a Python module that makes the development of web applications fast and easy. It can build web interfaces for Machine Learning models or to showcase any proof of concept without the hassle of developing UI from scratch.
+site_description: Fast Dash is an open-source Python library that turns a function into a web app with one decorator. Type hints become the inputs and outputs.
 site_author: Kedar Dabhadkar
 site_url: https://docs.fastdash.app
 copyright: "Copyright &copy; 2022 - 2023 Kedar Dabhadkar"
@@ -15,6 +15,7 @@ markdown_extensions:
 
 theme:
   name: material
+  custom_dir: overrides
   logo: assets/favicon.ico
   favicon: assets/favicon.ico
   icon:
@@ -43,6 +44,7 @@ nav:
   - Home: index.md
   - Installation: installation.md
   - Quickstart: quickstart.md
+  - Python function to web app: python-function-to-web-app.md
   - User guide:
     - 1. 10 minutes to Fast Dash: User guide/build.md
     - 2. Usage patterns: User guide/patterns.md
@@ -87,6 +89,35 @@ extra_javascript:
   - js/custom.js
 
 extra:
+  # The picture a shared link shows (overrides/main.html).
+  share_image: https://dkedar.com/media/fast-dash/fast-dash-in-motion-poster.jpg
+  share_image_alt: "Fast Dash: turn any Python function into a web app"
+  # Titles and descriptions for the notebook pages, which have no front matter.
+  notebook_pages:
+    Examples/01_simple_text_to_text.ipynb:
+      title: "Simplest example: text in, text out"
+      description: "The smallest Fast Dash app: a Python function that takes text and returns text, as a web page."
+    Examples/02_translate_to_multiple_languages.ipynb:
+      title: "Translate text with a Hugging Face model"
+      description: "A Python web app that translates English into German, French or Romanian, built from one function with Fast Dash and a Hugging Face model."
+    Examples/03_chat_over_documents.ipynb:
+      title: "Chat with your documents using Embedchain"
+      description: "Build a Python web app that answers questions about web pages, PDFs and videos, with Embedchain and Fast Dash."
+    Examples/04_land_cover_map_with_geemap.ipynb:
+      title: "US land cover map with Geemap"
+      description: "A Python web app that shows US land cover on an interactive map, built with Geemap, Earth Engine and Fast Dash."
+    Examples/05_water_indices_with_spyndex.ipynb:
+      title: "Map water indices from satellite images"
+      description: "A Python web app that maps the water index you choose from satellite images, built with Spyndex, Geemap and Fast Dash."
+    Examples/06_choropleth_maps.ipynb:
+      title: "Interactive choropleth maps in Python"
+      description: "A Python web app that shows maps of US states and counties side by side, built with Plotly and Fast Dash."
+    Examples/07_chlorophyll_a_estimates_with_landsat.ipynb:
+      title: "Chlorophyll-a trends from Landsat"
+      description: "A Python web app that plots chlorophyll-a over time for New York lakes, using estimates from Landsat images and Fast Dash."
+    Examples/08_mapping_large_datasets_with_datashader.ipynb:
+      title: "Map a large dataset with Datashader and Plotly"
+      description: "Draw a large set of New York Uber pickups on a map in Python, with Datashader and Plotly."
   social:
     - icon: fontawesome/brands/github
       link: https://github.com/dkedar7/
