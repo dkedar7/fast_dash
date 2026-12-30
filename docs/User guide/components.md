@@ -1,3 +1,8 @@
+---
+title: Use any Dash component as an input or output
+description: The components that come with Fast Dash, and how to turn any other Dash component into an input or output for your function.
+---
+
 # Fast Components
 
 Fast components are the UI components that represent the input and outputs elements in a Fast Dash app. In fact, they are Dash components modified by adding a new `component_property` attribute, in addition to a few other optional properties. Fast Dash provides a `Fastify` function to transform Dash components into Fast components.

@@ -1,3 +1,8 @@
+---
+title: Let AI agents use your Python app (MCP)
+description: Add mcp_server=True and an AI agent such as Claude Code or Cursor can read your app's inputs, set them, run it and see the result, next to the web page.
+---
+
 # Drive your app with AI agents (MCP)
 
 *New in 0.3.0.*
@@ -263,7 +268,9 @@ use that to build a valid `invoke` call:
 without it and names what's missing. An empty value (`null`, which is what a
 field left blank in an open browser holds) counts as missing too, unless the
 hint allows `None` (`Optional[T]` or `T | None`). The browser's Run button
-applies the same check and says, for example, "Statement is required." An input declared with
+applies the same check and says, for example, "Statement is required." A
+dropdown whose hint isn't `Optional` always has an option chosen, so `null` is
+rejected for it. An input declared with
 `depends_on("country", ...)` also carries `"depends_on": "country"`: its
 `options` (or value) are recomputed from that parent, so set the parent first.
 Changing the parent re-runs the child, and `set_input` lists it under

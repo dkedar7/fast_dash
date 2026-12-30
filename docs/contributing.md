@@ -1,3 +1,8 @@
+---
+title: Contributing
+description: How to report a bug, suggest a feature or send a pull request to Fast Dash.
+---
+
 # Contributing
 
 Contributions are welcome, and they are greatly appreciated! Every little bit

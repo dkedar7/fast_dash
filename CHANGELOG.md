@@ -1,4 +1,38 @@
-# Release 0.7.52
+# Release
+
+## Unreleased
+
+### Added
+- **Type to filter a long dropdown** (#500). A single-select with more than
+  10 options, and every `depends_on` dropdown, is now searchable, as the
+  multi-select already was.
+
+### Fixed
+- **Picking the option a dropdown already shows keeps it** (#499). It blanked
+  the field and the next Run passed `None` to an input that isn't
+  `Optional`. An `Optional` dropdown has a clear button instead, whatever its
+  default. Over MCP, `null` is rejected for a dropdown that can't be empty.
+  Thanks to Vaibhav Lalwani (@vaibhav4046) for the fix (#501).
+- **A pandas Series shows as a table** (#490), in the browser, in chat and
+  over MCP. `df.groupby("city")["sales"].sum()` returned from a
+  `-> pd.DataFrame` function gave an empty table with no error. Thanks to
+  @Debykyl88 for the fix (#491), and to Vaibhav Lalwani, who sent one too
+  (#502).
+
+Thanks also to @ateeqrehman8-mkt, whose PR (#474) worked out the same required
+input check that shipped in 0.7.49.
+
+# Release 0.7.53
+
+## 0.7.53 (2026-12-29)
+
+### Fixed
+- **Plain Python values show readably in a text output** (#495). A list
+  ran together (`[3, 14, 15]` showed as `31415`), `True` and sets showed
+  nothing (a set was a 500), and a dict or list of dicts crashed the render,
+  all without an error. A `bool` or `set` now shows as its text, a flat
+  list as JSON, and a dict or nested list as indented JSON. Strings,
+  numbers and Dash components (or lists of them) are unchanged.
 
 ## 0.7.52 (2026-12-28)
 

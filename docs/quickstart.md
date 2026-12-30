@@ -1,3 +1,8 @@
+---
+title: "Quickstart: text, chat and image apps in Python"
+description: "Install Fast Dash and build three small Python web apps: one for text, a streaming chatbot, and one that takes an uploaded image."
+---
+
 # Quickstart
 
 ## Install Fast Dash

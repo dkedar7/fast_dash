@@ -1836,7 +1836,7 @@ def _value_kind(value):
         pass
     try:
         import pandas as pd
-        if isinstance(value, pd.DataFrame):
+        if isinstance(value, (pd.DataFrame, pd.Series)):
             return _OUTPUT_KIND["DataTable"]
     except Exception:            # noqa: BLE001
         pass
@@ -2008,6 +2008,19 @@ def _describe_outputs(fd, state=None):
     return outputs
 
 
+def _cannot_be_empty(fd, component_id):
+    """True for a dropdown the browser can't blank once it has a value (#499).
+
+    A ``depends_on`` child is left out: it holds None until an option is chosen.
+    """
+    for comp in getattr(fd, "inputs_with_ids", None) or []:
+        if _stringify_id(getattr(comp, "id", "")) == component_id:
+            return (getattr(comp, "allowDeselect", None) is False
+                    and getattr(comp, "value", None) is not None
+                    and getattr(comp, "_depends_on_resolver", None) is None)
+    return False
+
+
 def _option_error(fd, component_id, value, snapshot, state=None):
     """Reject a value the UI could never produce, else None.
 
@@ -2018,14 +2031,17 @@ def _option_error(fd, component_id, value, snapshot, state=None):
     contract comes from :func:`_input_contract`, so a DynamicDash form an agent
     built with ``set_form`` is validated against *its own* declared options and
     bounds rather than skipped (issue #144). Permissive by design: an input with
-    no advertised options, type or bounds accepts any value, and ``None`` always
-    clears a selection. For a MultiSelect (list value) every element must be a
+    no advertised options, type or bounds accepts any value, and ``None`` clears
+    a selection unless the dropdown can't be emptied (#499). For a MultiSelect (list value) every element must be a
     legal key.
     """
     for entry in _input_contract(fd, snapshot, state):
         if entry["id"] != component_id:
             continue
         if value is None:
+            if _cannot_be_empty(fd, component_id):
+                return (f"value None is not allowed: {component_id!r} always has one of "
+                        "its options (only an Optional[...] input can be empty)")
             return None
         options = entry.get("options")
         if options:

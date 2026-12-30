@@ -1,8 +1,8 @@
 [tool]
 [project]
 name = "fast_dash"
-version = "0.7.52"
-description = "Turn your Python functions into interactive web applications. Fast Dash is an innovative way to build and deploy your Python code as interactive apps with minimal changes to your original code."
+version = "0.7.53"
+description = "Turn a Python function into a web app with one decorator. Type hints become the inputs and outputs. Add a chat assistant, or open the app to AI agents over MCP. An alternative to Streamlit and Gradio, built on Plotly Dash."
 keywords = ["webdevelopment", "python", "machine-learning", "data-science", "data-visualization", "dash"]
 authors = [
     {name = "Kedar Dabhadkar", email = "<kedar@fastdash.app>"}

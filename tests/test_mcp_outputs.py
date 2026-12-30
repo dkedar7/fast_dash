@@ -221,6 +221,7 @@ def test_set_form_count_matches_inputs_and_display_only_is_named():
 
 @pytest.mark.parametrize("make, kind", [
     (lambda: pd.DataFrame({"x": [1, 2]}), ("Table", "array")),
+    (lambda: pd.Series([1, 2]), ("Table", "array")),
     (lambda: go.Figure(go.Bar(y=[1, 2])), ("Graph", "object")),
     (lambda: "plain text", ("Text", "string")),
 ])
