@@ -88,6 +88,18 @@
   transition: box-shadow 160ms ease, transform 160ms ease, border-color 160ms ease;
 }
 
+/* The mosaic slot that holds each card has a fixed inline height. Its flex
+   column comes from Bootstrap's d-flex/flex-column classes, which load from a
+   CDN: when that CSS is blocked or offline, the card grew to its content and
+   a long table spilled over the outputs below it (#478). Declared here too,
+   in a stylesheet fast-dash serves itself, so the card always scrolls. */
+[id^="fd-slot-"] {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
 .fd-output-card:hover {
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06), 0 6px 16px rgba(0, 0, 0, 0.08);
   transform: translateY(-1px);

@@ -1,3 +1,8 @@
+---
+title: Let AI agents use your Python app (MCP)
+description: Add mcp_server=True and an AI agent such as Claude Code or Cursor can read your app's inputs, set them, run it and see the result, next to the web page.
+---
+
 # Drive your app with AI agents (MCP)
 
 *New in 0.3.0.*
@@ -230,6 +235,15 @@ shape (`{"type": "Image", "size": [...], "image": "attached as an image content
 block"}`), and the image block follows a text block naming the output id.
 `describe_app` reports the shape only.
 
+An image block can be at most about 3 MB (4,000,000 base64 characters), and
+an ordinary photo is bigger than that as a PNG. Such an image is sent
+downscaled to at most 1568 pixels on its longest side, as a JPEG if a PNG
+is still too big, and `"image"` says so: `"attached as an image content
+block, downscaled from 4032x3024 to 1568x1176 as JPEG to fit the MCP image
+size limit (about 3 MB)"`. The browser still shows the full image. When no
+image can be attached, `"image"` gives the reason instead, starting with
+`"not attached:"`.
+
 ### Discover the contract
 
 Call **`describe_app()`** to learn the exact input ids, their Python types,
@@ -251,7 +265,12 @@ use that to build a valid `invoke` call:
 ```
 
 `required: true` marks a parameter with no default: `invoke` refuses to run
-without it and names what's missing. An input declared with
+without it and names what's missing. An empty value (`null`, which is what a
+field left blank in an open browser holds) counts as missing too, unless the
+hint allows `None` (`Optional[T]` or `T | None`). The browser's Run button
+applies the same check and says, for example, "Statement is required." A
+dropdown whose hint isn't `Optional` always has an option chosen, so `null` is
+rejected for it. An input declared with
 `depends_on("country", ...)` also carries `"depends_on": "country"`: its
 `options` (or value) are recomputed from that parent, so set the parent first.
 Changing the parent re-runs the child, and `set_input` lists it under
@@ -285,7 +304,9 @@ A value outside a dropdown's `options`, outside a Slider's `min`/`max`, or of th
 wrong type (a string for a number, a string for a switch) is rejected with an
 error naming the constraint. An upload takes what the browser sends, a
 `data:<mime>;base64,...` URI, and an `UploadImage` only one that decodes to an
-image. A `ColorInput` takes a color: hex (`#1c7ed6`), `rgb()`/`rgba()`,
+image. A `pd.DataFrame` input is an `Upload` with `"accepts": "text/csv"` and
+`"parsed_as": "DataFrame"`: it takes a CSV data URI that parses, and the callback
+gets the DataFrame. A `ColorInput` takes a color: hex (`#1c7ed6`), `rgb()`/`rgba()`,
 `hsl()`/`hsla()` or a CSS color name. The widget resets anything else, so
 `"not-a-color"` is rejected. `invoke` and `set_inputs` are atomic: one bad value rejects the
 whole call without changing anything. `set_inputs` then returns
@@ -490,19 +511,37 @@ def plot_bars(n: int = 5, color: str = "#1c7ed6") -> int:
     return n
 
 def test_agent_contract():
-    client = FastDash(callback_fn=plot_bars, mcp_server=True).mcp_test_client()
+    with FastDash(callback_fn=plot_bars, mcp_server=True).mcp_test_client() as client:
+        assert [i["id"] for i in client.describe_app()["inputs"]] == ["n", "color"]
+        assert list(client.invoke(inputs={"n": 12})["outputs"].values()) == [12]
 
-    assert [i["id"] for i in client.describe_app()["inputs"]] == ["n", "color"]
-    assert list(client.invoke(inputs={"n": 12})["outputs"].values()) == [12]
+        bad = client.invoke(inputs={"n": "twelve"})
+        assert bad["ok"] is False and "n" in bad["errors"]
+```
 
-    bad = client.invoke(inputs={"n": "twelve"})
-    assert bad["ok"] is False and "n" in bad["errors"]
+Only one MCP-enabled app can exist in a process at a time, because Dash's tool
+registry is process-wide. Closing the app's last test client, with `close()` or
+by leaving the `with` block, releases the app so the next test can build its
+own. Until then, building a second app with `mcp_server=True` raises
+`RuntimeError`. A released app is finished with MCP: build a new app for a new
+client. To share one setup across tests, use a fixture:
+
+```python
+import pytest
+
+@pytest.fixture
+def client():
+    with FastDash(callback_fn=plot_bars, mcp_server=True).mcp_test_client() as c:
+        yield c
+
+def test_invoke(client):
+    assert client.invoke(inputs={"n": 3})["ok"] is True
 ```
 
 Arguments go by name or by position (`client.set_input("n", 3)`). An image
 output's PNG bytes are in the result's `.images`, and `client.tools` lists the
 tool names. The client works with both the Flask and FastAPI backends. The app
-needs `mcp_server=True`, and the one-MCP-app-per-process rule still applies.
+needs `mcp_server=True`.
 
 It has the same methods as `connect()`, so a script written against one runs
 against the other.
@@ -648,6 +687,7 @@ Tokens are compared in constant time, but they travel in a header: serve over
 HTTPS (a TLS-terminating proxy or host) when the route is reachable off-box.
 
 - **One MCP-enabled app per process** (Dash's tool registry is process-global).
+  In tests, closing an app's last `mcp_test_client()` releases it.
 - **Multi-function and steps modes** skip the MCP surface.
 - Chat *append* on the native-WebSocket streaming path is not yet ported (it
   replaces rather than appends).

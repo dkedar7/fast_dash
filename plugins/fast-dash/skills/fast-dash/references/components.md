@@ -18,6 +18,7 @@
 | `datetime.date` | — | Date picker |
 | `datetime.datetime` | — | Date + time picker |
 | `PIL.Image.Image` | — | Image upload |
+| `pd.DataFrame` | — | CSV upload; the function gets a DataFrame |
 | `Literal["a", "b", "c"]` | — | Single-select dropdown |
 | `enum.Enum` subclass | — | Single-select dropdown |
 | `Annotated[int, range(0, 100)]` | — | Slider |
@@ -66,7 +67,7 @@ All importable from `fast_dash`:
 - `Table` — DataFrame renderer
 - `Markdown` — rendered markdown
 - `Chat` — streaming chat history (pair with `stream=True`)
-- `Download` — browser download trigger
+- `Download` — download button. Return `dict(content=text_or_bytes, filename="report.csv")`, `dcc.send_data_frame(df.to_csv, "report.csv")`, `dcc.send_bytes(data, "report.xlsx")`, or a DataFrame (saved as `data.csv`)
 
 ## Overriding inference
 

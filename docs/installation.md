@@ -1,3 +1,8 @@
+---
+title: Install Fast Dash
+description: Install Fast Dash with pip, add the extra for real-time updates, or install it from source.
+---
+
 # Installation
 
 ## Stable release
@@ -45,7 +50,7 @@ You can either clone the public repository:
 <div class="termy">
 
 ``` console
-$ git clone git://github.com/dkedar7/fast_dash
+$ git clone https://github.com/dkedar7/fast_dash
 ```
 
 </div>

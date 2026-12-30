@@ -1,4 +1,192 @@
-# Release 0.7.44
+# Release
+
+## Unreleased
+
+### Added
+- **Type to filter a long dropdown** (#500). A single-select with more than
+  10 options, and every `depends_on` dropdown, is now searchable, as the
+  multi-select already was.
+- **`fastdash doctor --stream URL`** (#352) checks that a deployed
+  `stream=True` app really streams. It connects the way the page does, presses
+  Run once, counts the updates that arrive while the function runs, and names
+  the fix when none do. Checked against gunicorn's sync, threaded and gevent
+  workers and uvicorn.
+
+### Fixed
+- **The advice for streaming under gunicorn works again.** The guide and the
+  server warning suggested an eventlet worker, which gunicorn 27 no longer has.
+  They now give the gevent command.
+- **Picking the option a dropdown already shows keeps it** (#499). It blanked
+  the field and the next Run passed `None` to an input that isn't
+  `Optional`. An `Optional` dropdown has a clear button instead, whatever its
+  default. Over MCP, `null` is rejected for a dropdown that can't be empty.
+  Thanks to Vaibhav Lalwani (@vaibhav4046) for the fix (#501).
+- **A pandas Series shows as a table** (#490), in the browser, in chat and
+  over MCP. `df.groupby("city")["sales"].sum()` returned from a
+  `-> pd.DataFrame` function gave an empty table with no error. Thanks to
+  @Debykyl88 for the fix (#491), and to Vaibhav Lalwani, who sent one too
+  (#502).
+
+Thanks also to @ateeqrehman8-mkt, whose PR (#474) worked out the same required
+input check that shipped in 0.7.49.
+
+# Release 0.7.53
+
+## 0.7.53 (2026-12-29)
+
+### Fixed
+- **Plain Python values show readably in a text output** (#495). A list
+  ran together (`[3, 14, 15]` showed as `31415`), `True` and sets showed
+  nothing (a set was a 500), and a dict or list of dicts crashed the render,
+  all without an error. A `bool` or `set` now shows as its text, a flat
+  list as JSON, and a dict or nested list as indented JSON. Strings,
+  numbers and Dash components (or lists of them) are unchanged.
+
+## 0.7.52 (2026-12-28)
+
+### Fixed
+- **An untouched `Optional` dropdown or date passes `None`** (#487).
+  `Optional[Literal[...]] = None` and `Optional[SomeEnum] = None` started
+  on the first option and `Optional[datetime.date] = None` on today, so a
+  filter nobody set was applied anyway. They now start empty and can be
+  cleared. Over MCP, their choices are in `describe_app` again, and
+  `invoke` rejects a value outside them.
+- **`int | None` is the same input as `Optional[int]`** (#488). The `|`
+  spelling fell through to a text area and handed the callback a string
+  (so `5 * 2` gave `'55'` in the browser and `10` over MCP).
+- **`Annotated[float, [0.1, 0.2]]` passes the option itself** (#468), not
+  its string, in the browser and over MCP, as `Literal` already did.
+- **A `functools.partial` or a callable object works as a callback**
+  (#468). It failed with `AttributeError: ... has no attribute
+  '__name__'`; the app is now named after the wrapped function or class.
+- **`*args` and `**kwargs` no longer become "Args" and "Kwargs" text
+  boxes** (#468). They are left out of the form; parameters after `*args`
+  are passed by keyword.
+
+## 0.7.51 (2026-12-27)
+
+### Fixed
+- **An agent sees a large image output** (#483). An image over the MCP
+  image limit (about 3 MB, so any ordinary photo) was dropped from `invoke`
+  and `get_invocation` without a word. It is now sent downscaled to 1568
+  pixels on its longest side (as a JPEG when a PNG is still too big), and
+  its JSON `"image"` entry says so. When no image can be attached,
+  `"image"` gives the reason. The AI agents guide documents the limit.
+- **Image outputs in any PIL mode render** (#468). CMYK (common in
+  print-ready JPEGs), `F`, `PA`, `RGBX` and other modes PNG can't store
+  failed in the browser with "cannot write mode CMYK as PNG" and gave an
+  agent no image. They are converted first: transparent modes to RGBA,
+  `F` and `I` stretched to the full grey range as `imshow` does, the rest
+  to RGB.
+- **An `Annotated[int, range(...)]` slider shows its value and its ends**
+  without a hover (#468), as the `= range(...)` slider already did.
+
+## 0.7.50 (2026-12-26)
+
+### Fixed
+- **DataFrame outputs show their row labels** (#477). A `groupby`,
+  `pivot`, `describe` or `value_counts` result lost its index, so a table
+  showed numbers with nothing saying which row was which. A labeled index
+  now appears as the leading column(s), in the browser table, the MCP
+  records and chat tables. An unnamed integer index (the default, or what
+  filtering and sorting leave) stays hidden.
+- **A long table no longer spills over the outputs below it** when the
+  Bootstrap CSS from jsdelivr fails to load (#478). The mosaic slot's flex
+  layout now also comes from fast-dash's own stylesheet, so the card
+  scrolls. Side-by-side columns still need that CSS (#455).
+- **`depends_on` a `pd.DataFrame` input gives the resolver the parsed
+  DataFrame** (#479), on the browser and MCP paths, so "pick a column from
+  the uploaded CSV" works. A resolver that raises now logs a warning naming
+  it, where it failed silently.
+- **`Download` outputs** (#480): `bytes` content is base64-encoded (it
+  failed with a 500), a DataFrame is accepted and saved as `data.csv`, and
+  any other value shows an error naming the accepted shapes instead of "No
+  download available". The README and Usage patterns now show what to
+  return.
+- A `Download` button downloads on every click, not once per Run (#468).
+- Error notifications keep the case of code names: the fallback lowercased
+  everything after the first letter ("NoneType" showed as "nonetype").
+
+## 0.7.49 (2026-12-25)
+
+### Fixed
+- **An empty required input is named, not passed as `None`** (#463). A
+  parameter with no default (and a hint that doesn't allow `None`) left
+  empty used to reach the callback as `None`: the browser's Run showed an
+  error from inside the user's code ("'NoneType' object has no attribute
+  'copy'") or a wrong result ("Hello, None!"), and MCP `invoke` stopped
+  refusing it once a browser had opened the page. Run now shows "Statement
+  is required." without calling the function, in single, tabbed and steps
+  apps, and `invoke` answers `missing required input(s)` either way.
+  `Optional[T]` and `T | None` hints still receive `None`.
+
+### Changed
+- A callback that ignored an empty required input used to run anyway; it
+  now stops at "X is required." Give such a parameter a default (or an
+  `Optional` hint) to keep running with it empty (#463).
+- The README's 30-second example says to save the code as `app.py` and run
+  `python app.py` (#467).
+
+## 0.7.48 (2026-12-24)
+
+### Added
+- **`pd.DataFrame` as an input type** (#466). `def report(df: pd.DataFrame)`
+  now renders a CSV upload, and the callback gets the parsed DataFrame
+  instead of a text box's string. A DataFrame default starts the upload with
+  that data. Over MCP the input is an `Upload` with `"accepts": "text/csv"`
+  and `"parsed_as": "DataFrame"`, and a value that isn't a CSV data URI that
+  parses is rejected before the callback runs. In the browser, an unreadable
+  file shows an error naming the input.
+
+### Changed
+- The "Unknown or unsupported hint. Assuming text." warning names the
+  parameter and its type, and points to `Upload` and `pd.DataFrame` (#466).
+- In steps mode, a bad input value (such as an unreadable upload) shows the
+  error notification instead of failing the callback.
+
+## 0.7.47 (2026-12-24)
+
+### Fixed
+- **`DynamicDash(backend="fastapi").run()` serves** (#469). It exited with
+  `Attribute "server" not found in module "fast_dash.dynamic"`, the bug #99
+  fixed only for `FastDash`. Both classes now serve the ASGI app object
+  directly through one shared helper. A FastAPI `DynamicDash` also now takes
+  the ASGI MCP paths (`mcp_test_client()`, `mcp_auth`), which it skipped
+  before.
+- **`DynamicDash` has `.server`**, so the deployment guide's
+  `server = app.server` works for it too (#468).
+- **An `Upload` input shows the file it holds** (#464). The box kept saying
+  "Click to upload" after a file was chosen. It now reads, for example,
+  "sales.csv (21 B), click to replace", in `FastDash` and `DynamicDash` forms.
+
+### Documentation
+- **What `Upload` passes to your function** (#465): a
+  `data:<mime>;base64,...` string, not a path. The README, "Fast components"
+  and "Usage patterns" say so, with a CSV example.
+- The "From source" install uses `https://` instead of the retired `git://`
+  protocol (#468).
+
+## 0.7.46 (2026-12-22)
+
+### Fixed
+- **`import fast_dash` no longer warns about `DataTable`** (#460). The `Table`
+  output was built at import, so every import showed Dash's
+  `dash_table.DataTable` deprecation warning (visible in Jupyter and pytest),
+  even in apps with no table. A future Dash that removes `DataTable` would
+  also have broken the import. `Table` is now built the first time an app
+  uses it.
+
+## 0.7.45 (2026-12-21)
+
+### Fixed
+- **Each test can build its own `mcp_test_client()` app** (#457). Only one
+  MCP-enabled app may exist per process, and nothing ever released it: the
+  weakref meant to free the slot on garbage collection never fired, because
+  Dash's tool registry keeps the app alive. A second test that built an app
+  raised `RuntimeError`. Closing an app's last test client (`close()` or
+  leaving a `with` block) now removes that app's tools from the registry and
+  frees the slot. The `RuntimeError` says how, and the testing docs show the
+  `with` form and a pytest fixture.
 
 ## Unreleased
 

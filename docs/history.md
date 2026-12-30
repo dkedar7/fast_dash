@@ -1,3 +1,8 @@
+---
+title: Release history
+description: What changed in past Fast Dash releases.
+---
+
 # History
 
 # Release 0.6.5

@@ -2,7 +2,7 @@
 
 __author__ = """Kedar Dabhadkar"""
 __email__ = "kedar@fastdash.app"
-__version__ = "0.7.44"
+__version__ = "0.7.53"
 
 from fast_dash.Components import (
     Graph,
@@ -29,7 +29,6 @@ from fast_dash.Components import (
     PIL,
     Chat,
     Download,
-    Table
 )
 import dash
 from dash import Output, Input, State, callback, no_update
@@ -57,6 +56,9 @@ _LAZY_AGENT_EXPORTS = ("agent_toolkit", "FastDashMiddleware", "app_prompt")
 
 
 def __getattr__(name):
+    if name == "Table":                 # built on first use (#460)
+        from fast_dash.Components import _table
+        return _table()
     if name in _LAZY_AGENT_EXPORTS:
         from fast_dash import agent_tools
         return getattr(agent_tools, name)

@@ -85,7 +85,10 @@ _active_mcp_thread = None
 # Weakref to the app that owns this process's MCP tool registry. Dash keys that
 # registry by tool name process-globally, so only one fast_dash app can own it;
 # a second mount raises rather than silently repointing both endpoints (#171).
-# A weakref means a garbage-collected app releases the slot on its own.
+# The registry's tool closures keep the owner alive, so garbage collection never
+# frees the slot: an app gives it up only through ``_release_mcp`` (run when its
+# last ``mcp_test_client()`` closes, #457). The weakref just avoids pinning the
+# app once the slot is released.
 _mcp_owner = None
 
 # Addresses that keep the (unauthenticated) /mcp route on this machine.
@@ -842,7 +845,7 @@ def _coerce_for_callback(fd, kwargs):
         tag = getattr(comp, "tag", None)
         if tag == "Enum":
             kwargs[key] = _coerce_enum(value, comp)
-        elif tag == "Literal":
+        elif tag in ("Literal", "Annotated"):
             kwargs[key] = _coerce_literal(value, comp)
         elif tag == "Dictionary":
             kwargs[key] = _coerce_dict(value, comp)         # #231
@@ -853,6 +856,10 @@ def _coerce_for_callback(fd, kwargs):
                 kwargs[key] = _b64_to_pil(value)
             except Exception:             # noqa: BLE001 - leave odd values alone
                 pass
+        elif tag == "DataFrame":          # validated as CSV already (#466)
+            from fast_dash.utils import _csv_uri_to_df
+
+            kwargs[key] = _csv_uri_to_df(value, key)
     return kwargs
 
 
@@ -924,12 +931,26 @@ def _seed_dependents(fd, state, components):
             continue
         try:
             _data, value = FastDash._apply_dependency_resolver(
-                resolver, state.inputs.get(parent)
+                resolver, state.inputs.get(parent), _parent_component(fd, parent)
             )
         except Exception:
             continue
         if value is not _dash.no_update and value is not None:
             state.inputs[cid] = value
+
+
+def _missing_value(fd, kwargs, param):
+    """True when a required ``param`` has no usable value in ``kwargs`` (#463)."""
+    if param not in kwargs:
+        return True
+    if kwargs[param] is not None:
+        return False
+    from fast_dash.utils import _accepts_none
+    try:
+        p = inspect.signature(fd.callback_fn).parameters.get(param)
+    except (TypeError, ValueError):
+        return False
+    return p is not None and not _accepts_none(fd.callback_fn, p)
 
 
 def _json_type_name(annotation, default="string") -> str:
@@ -993,6 +1014,7 @@ def _annotation_options(annotation):
     """Allowed values for a Literal / Enum / Annotated[T, [...]] hint, else None."""
     try:
         import enum
+        import types
         import typing
         if typing.get_origin(annotation) is typing.Literal:
             # Match the UI Select, which is built with str(o) options — so an
@@ -1014,8 +1036,23 @@ def _annotation_options(annotation):
             # Annotated[T, ...] with non-option metadata (e.g. a range for a
             # Slider): fall back to the wrapped type's own options.
             return _annotation_options(typing.get_args(annotation)[0])
+        # Optional[Literal[...]] / Enum | None: the choices of the wrapped
+        # type, or invoke accepted any string (#487).
+        if typing.get_origin(annotation) in (typing.Union, types.UnionType):
+            inner = [a for a in typing.get_args(annotation) if a is not type(None)]
+            if len(inner) == 1:
+                return _annotation_options(inner[0])
     except Exception:
         pass
+    return None
+
+
+def _parent_component(fd, name):
+    """The input component a ``depends_on`` parent name refers to, or None."""
+    for comp in list(getattr(fd, "inputs_with_ids", None) or []):
+        cid = _stringify_id(getattr(comp, "id", ""))
+        if name in (cid, f"input_{cid}") or cid == f"input_{name}":
+            return comp
     return None
 
 
@@ -1034,7 +1071,8 @@ def _resolve_depends_on_options(fd, dep, snapshot):
         return None
     parent_val = snapshot.get(dep.parent)
     try:
-        data, _value = FastDash._apply_dependency_resolver(dep.resolver, parent_val)
+        data, _value = FastDash._apply_dependency_resolver(
+            dep.resolver, parent_val, _parent_component(fd, dep.parent))
     except Exception:
         return None
     return list(data) if isinstance(data, list) else None
@@ -1071,7 +1109,8 @@ def _rerun_dependents(fd, state, changed) -> list:
         if cid in changed or param in changed:
             continue
         try:
-            _data, value = FastDash._apply_dependency_resolver(resolver, state.inputs.get(parent))
+            _data, value = FastDash._apply_dependency_resolver(
+                resolver, state.inputs.get(parent), _parent_component(fd, parent))
         except Exception:        # noqa: BLE001 - a failing resolver leaves the child as is
             continue
         if value is _dash.no_update:
@@ -1394,7 +1433,8 @@ def _type_error(entry, value):
             return (f"expected a color such as '#1c7ed6' (hex, rgb(), hsl() or "
                     f"a CSS color name), got {value!r}")                         # #423
         if tag in ("Upload", "UploadImage") and value:
-            return _upload_error(tag, value)                                      # #326
+            return _upload_error(tag, value,
+                                 csv=entry.get("parsed_as") == "DataFrame")      # #326, #466
     elif jtype == "array":
         if not isinstance(value, (list, tuple)):
             return f"expected an array, got {type(value).__name__} ({value!r})"
@@ -1437,7 +1477,7 @@ def _is_color(value):
         return False
 
 
-def _upload_error(tag, value):
+def _upload_error(tag, value, csv=False):
     """Why a string isn't what an upload widget emits, else None (#326).
 
     dcc.Upload hands the callback a ``data:<mime>;base64,<payload>`` URI, and an
@@ -1463,6 +1503,15 @@ def _upload_error(tag, value):
                 img.verify()
         except Exception:        # noqa: BLE001 - any failure means "not an image"
             return "expected an image (data:image/...;base64,...), got data that isn't one"
+    if csv:
+        import io
+
+        import pandas as pd
+
+        try:
+            pd.read_csv(io.BytesIO(data))
+        except Exception as e:   # noqa: BLE001 - any parse failure means "not a CSV"
+            return f"expected a CSV file (data:text/csv;base64,...), but it doesn't parse as CSV: {e}"
     return None
 
 
@@ -1723,6 +1772,8 @@ def _describe_static_inputs(fd, snapshot):
             # A component-class hint (`level: Slider = 3`) or no hint at all says
             # nothing about the value's JSON type -- the widget does (#198, #218).
             jtype = _spec_json_type(tag)
+        if d["tag"] == "DataFrame":
+            jtype = "string"                # a CSV upload's data URI (#466)
         entry = {
             "id": cid,
             "tag": tag,
@@ -1733,6 +1784,10 @@ def _describe_static_inputs(fd, snapshot):
             "required": p is not None and p.default is inspect.Parameter.empty
             and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD),
         }
+        if d["tag"] == "DataFrame":
+            # The callback gets a DataFrame parsed from the uploaded CSV (#466).
+            entry["accepts"] = "text/csv"
+            entry["parsed_as"] = "DataFrame"
         entry["default"] = _jsonify_for_mcp(_redact(entry, default))
         entry["current_value"] = _jsonify_for_mcp(_redact(entry, cur))
         bounds = _component_bounds(components.get(cid))
@@ -1781,7 +1836,7 @@ def _value_kind(value):
         pass
     try:
         import pandas as pd
-        if isinstance(value, pd.DataFrame):
+        if isinstance(value, (pd.DataFrame, pd.Series)):
             return _OUTPUT_KIND["DataTable"]
     except Exception:            # noqa: BLE001
         pass
@@ -1953,6 +2008,19 @@ def _describe_outputs(fd, state=None):
     return outputs
 
 
+def _cannot_be_empty(fd, component_id):
+    """True for a dropdown the browser can't blank once it has a value (#499).
+
+    A ``depends_on`` child is left out: it holds None until an option is chosen.
+    """
+    for comp in getattr(fd, "inputs_with_ids", None) or []:
+        if _stringify_id(getattr(comp, "id", "")) == component_id:
+            return (getattr(comp, "allowDeselect", None) is False
+                    and getattr(comp, "value", None) is not None
+                    and getattr(comp, "_depends_on_resolver", None) is None)
+    return False
+
+
 def _option_error(fd, component_id, value, snapshot, state=None):
     """Reject a value the UI could never produce, else None.
 
@@ -1963,14 +2031,17 @@ def _option_error(fd, component_id, value, snapshot, state=None):
     contract comes from :func:`_input_contract`, so a DynamicDash form an agent
     built with ``set_form`` is validated against *its own* declared options and
     bounds rather than skipped (issue #144). Permissive by design: an input with
-    no advertised options, type or bounds accepts any value, and ``None`` always
-    clears a selection. For a MultiSelect (list value) every element must be a
+    no advertised options, type or bounds accepts any value, and ``None`` clears
+    a selection unless the dropdown can't be emptied (#499). For a MultiSelect (list value) every element must be a
     legal key.
     """
     for entry in _input_contract(fd, snapshot, state):
         if entry["id"] != component_id:
             continue
         if value is None:
+            if _cannot_be_empty(fd, component_id):
+                return (f"value None is not allowed: {component_id!r} always has one of "
+                        "its options (only an Optional[...] input can be empty)")
             return None
         options = entry.get("options")
         if options:
@@ -2199,6 +2270,39 @@ def _register_chat_mcp_tools(fd, mcp_enabled) -> None:
         return {"ok": True, "content": result["content"], "frames": safe_frames}
 
 
+def _dash_tool_registry() -> dict:
+    """Dash's process-global ``{tool name: registration}`` dict, or ``{}``."""
+    try:
+        from dash.mcp._decorator import MCP_DECORATED_FUNCTIONS
+    except ImportError:
+        return {}
+    return MCP_DECORATED_FUNCTIONS
+
+
+def _release_mcp(fd) -> bool:
+    """Give up ``fd``'s claim on this process's MCP tool registry (#457).
+
+    Removes the tools ``fd`` registered (only those, and only if no other app
+    has replaced them) and frees the ownership slot, so the next app built
+    with ``mcp_server=True`` can mount. ``fd`` is marked released: its own
+    ``/mcp`` is done, since a later request there could otherwise pick up the
+    next app's tools. Returns whether ``fd`` was the owner.
+    """
+    global _mcp_owner
+    owner = _mcp_owner() if _mcp_owner is not None else None
+    if owner is not fd:
+        return False
+    registry = _dash_tool_registry()
+    for name, fn in (getattr(fd, "_mcp_tools", None) or {}).items():
+        entry = registry.get(name)
+        if entry is not None and entry.get("fn") is fn:
+            del registry[name]
+    fd._mcp_tools = {}
+    fd._mcp_released = True
+    _mcp_owner = None
+    return True
+
+
 def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
     """Mount Dash's native MCP server on ``fd.app`` and register fast_dash tools.
 
@@ -2206,7 +2310,21 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
     components, ``get_dash_component``) to Dash and registers fast_dash's
     stateful "drive the app" tools on top via ``mcp_enabled``.
     """
-    enable_mcp_server, configure_mcp_server, mcp_enabled = _ensure_dash_mcp()
+    enable_mcp_server, configure_mcp_server, dash_mcp_enabled = _ensure_dash_mcp()
+
+    def mcp_enabled(*, name, **kwargs):
+        # Record each tool this app puts in Dash's process-global registry, so
+        # ``_release_mcp`` can take back exactly these and nothing else (#457).
+        register = dash_mcp_enabled(name=name, **kwargs)
+
+        def wrap(fn):
+            out = register(fn)
+            entry = _dash_tool_registry().get(name)
+            if entry is not None:
+                fd._mcp_tools[name] = entry.get("fn")
+            return out
+
+        return wrap
 
     from fast_dash.utils import _jsonify_for_mcp, _output_for_mcp, _summarize_for_history
 
@@ -2233,10 +2351,13 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
             "MCP tool registry is process-global, so mounting a second one would "
             "silently repoint BOTH /mcp endpoints at this app and an agent "
             "driving the first app would run this app's callback instead. Run one "
-            "MCP-enabled app per process."
+            "MCP-enabled app per process. In tests, close the earlier app's "
+            "mcp_test_client() (client.close(), or use it in a with block) to "
+            "release it."
         )
     _mcp_owner = weakref.ref(fd)
     fd._mcp_mounted = True
+    fd._mcp_tools = {}
 
     # Delegate the introspection surface to Dash; hide the noisy internal Dash
     # callbacks (process_input, toggle_sidebar, ...). fast_dash's `invoke` tool
@@ -2429,10 +2550,13 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
 
         # A parameter with no default and no value would otherwise surface as a
         # raw TypeError; name what's missing, as describe_app's `required` does.
+        # A browser that opened the page mirrors an empty field as None, so the
+        # key is present -- None counts as missing unless the hint allows it,
+        # the same check the UI's Run applies (#463).
         missing = [
             e["id"] for e in _input_contract(fd, snapshot, state)
             if e.get("required")
-            and _param_name_from_id(e["id"], fd.callback_fn) not in kwargs
+            and _missing_value(fd, kwargs, _param_name_from_id(e["id"], fd.callback_fn))
         ]
         if missing:
             return {"ok": False, "error": f"missing required input(s): {missing}",
@@ -2814,19 +2938,22 @@ _PENDING_IMAGES = contextvars.ContextVar("fastdash_pending_images", default=None
 
 def _attach_images(raw: dict, outputs: dict) -> None:
     """Queue each image output as an image block and point its JSON entry at it."""
-    from fast_dash.utils import _image_for_mcp
+    from fast_dash.utils import _image_for_mcp_detail
 
     pending = _PENDING_IMAGES.get()
     if pending is None:
         return                   # not inside a patched tool call: JSON only
     for cid, value in raw.items():
-        img = _image_for_mcp(value)
-        if img is None:
+        found = _image_for_mcp_detail(value)
+        if found is None:
             continue
-        pending.append((cid, *img))
+        b64, mime, note = found
+        if b64 is not None:
+            pending.append((cid, b64, mime))
+        # Always say what happened: attached, downscaled, or why not (#483).
         entry = outputs.get(cid)
         if isinstance(entry, dict):
-            outputs[cid] = {**entry, "image": "attached as an image content block"}
+            outputs[cid] = {**entry, "image": note or "attached as an image content block"}
 
 
 def _patch_tool_images() -> None:
@@ -3300,9 +3427,11 @@ class MCPTestClient(_ToolClient):
         result = client.invoke()          # {"ok": True, "outputs": {...}, ...}
 
     Get one from ``app.mcp_test_client()`` on an app built with
-    ``mcp_server=True``. Dash's MCP tool registry is process-wide, so the
-    one-MCP-app-per-process rule still holds. To drive an app running in
-    another process, use ``fast_dash.connect(url)``: same methods, real HTTP.
+    ``mcp_server=True``. Dash's MCP tool registry is process-wide, so only one
+    MCP-enabled app may exist at a time. Closing the app's last open test
+    client (``close()``, or leaving a ``with`` block) releases the app, so the
+    next test can build its own (#457). To drive an app running in another
+    process, use ``fast_dash.connect(url)``: same methods, real HTTP.
     """
 
     def __init__(self, fd, headers=None):
@@ -3310,7 +3439,14 @@ class MCPTestClient(_ToolClient):
             raise RuntimeError(
                 "mcp_test_client() needs an app built with mcp_server=True."
             )
+        if getattr(fd, "_mcp_released", False):
+            raise RuntimeError(
+                "This app's MCP surface was released when its last "
+                "mcp_test_client() closed. Build a new app for a new client."
+            )
+        self._closed = False
         self._fd = fd
+        fd._mcp_open_clients = getattr(fd, "_mcp_open_clients", 0) + 1
         self._headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
@@ -3323,7 +3459,26 @@ class MCPTestClient(_ToolClient):
         self._headers.update(headers or {})
         if not getattr(fd, "_backend", None):
             self._http = fd.app.server.test_client()
-        self._start()
+        try:
+            self._start()
+        except BaseException:
+            # A client that never connected (e.g. a refused token) only
+            # gives back its count; it doesn't release the app.
+            self._closed = True
+            fd._mcp_open_clients -= 1
+            raise
+
+    def close(self):
+        """Close this client. Closing the app's last open test client
+        releases the app's MCP surface, so another app can be built with
+        ``mcp_server=True`` in this process (#457). Safe to call twice."""
+        if self._closed:
+            return
+        self._closed = True
+        fd = self._fd
+        fd._mcp_open_clients = max(getattr(fd, "_mcp_open_clients", 1) - 1, 0)
+        if not fd._mcp_open_clients:
+            _release_mcp(fd)
 
     def _post(self, body, on_line=None):
         status, content_type, data = (

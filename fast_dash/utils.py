@@ -6,6 +6,8 @@ import copy
 import datetime
 import functools
 import inspect
+import json
+import numbers
 from io import BytesIO
 
 import dash
@@ -19,6 +21,7 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 import PIL
 import plotly.graph_objects as go
+import numpy as np
 import pandas as pd
 import warnings
 import re
@@ -144,7 +147,7 @@ def Chatify(query_response_dict, component_id, counter, partial_update=False, st
 
         elif isinstance(artifact, pd.DataFrame):
             component = dash.dash_table.DataTable(
-                            data=artifact.to_dict(orient="records"),
+                            data=_df_records(artifact),
                             page_size=100,
                             page_action="native",
                             sort_action="native",
@@ -348,11 +351,36 @@ def _pil_to_b64(img):
         str: Base64 string of the input image
     """
     buffered = BytesIO()
-    img.save(buffered, format="PNG")
+    try:
+        img.save(buffered, format="PNG")
+    except OSError:
+        # PNG can't store CMYK, F, PA, RGBX and friends (#468): convert.
+        buffered = BytesIO()
+        _png_storable(img).save(buffered, format="PNG")
     img_str = base64.b64encode(buffered.getvalue()).decode("utf-8")
     img_str = f"data:image/png;base64,{img_str}"
 
     return img_str
+
+
+def _png_storable(img):
+    """A copy of ``img`` in a mode PNG can store.
+
+    Numeric single-band images (``F``, ``I``) are stretched from their minimum
+    to their maximum onto 0-255 grey, as matplotlib's ``imshow`` does; images
+    with transparency become RGBA, everything else (CMYK, YCbCr, ...) RGB.
+    """
+    if img.mode in ("F", "I") or img.mode.startswith("I;"):
+        if img.mode != "F":
+            img = img.convert("F")
+        lo, hi = img.getextrema()
+        scale = 255.0 / (hi - lo) if hi > lo else 0.0
+        return img.point(lambda v: v * scale - lo * scale).convert("L")
+    if img.mode == "La":
+        return img.convert("LA")
+    if "A" in img.mode or "a" in img.mode:
+        return img.convert("RGBA")
+    return img.convert("RGB")
 
 
 def _b64_to_pil(img_str):
@@ -439,10 +467,11 @@ def _jsonify_for_mcp(value):
     except Exception:
         pass
 
-    # Pandas DataFrame
+    # Pandas tables
     try:
         import pandas as pd
-        if isinstance(value, pd.DataFrame):
+        if isinstance(value, (pd.DataFrame, pd.Series)):
+            value = _with_index(value)                           # #477
             return {
                 # Same token as the summary (_summarize_for_history) and as
                 # "Figure"/"Image": one spelling per kind everywhere (#399).
@@ -558,7 +587,8 @@ def _output_for_mcp(value, cap=MCP_OUTPUT_CAP):
     if out is None:
         try:
             import pandas as pd
-            if isinstance(value, pd.DataFrame):
+            if isinstance(value, (pd.DataFrame, pd.Series)):
+                value = _with_index(value)                       # #477
                 head = value.head(100)
                 out = {
                     "type": "DataFrame",      # matches the summary's token (#399)
@@ -623,8 +653,13 @@ def _figure_for_mcp(fig):
 
 
 # Largest image (base64 characters) handed to an agent as an image block;
-# past it the agent gets the shape stub alone.
+# past it the image is downscaled to fit (#483).
 MCP_IMAGE_CAP = 4_000_000
+
+# Longest side of a downscaled image: what vision models resize to anyway.
+MCP_IMAGE_MAX_SIDE = 1568
+
+_MCP_LIMIT_TEXT = "the MCP image size limit (about 3 MB)"
 
 
 def _image_for_mcp(value):
@@ -632,6 +667,19 @@ def _image_for_mcp(value):
 
     Covers what an ``Image`` output renders: a PIL image, a matplotlib figure,
     or a ``data:image/...;base64,`` string (#312).
+    """
+    found = _image_for_mcp_detail(value)
+    if found is None or found[0] is None:
+        return None
+    return found[0], found[1]
+
+
+def _image_for_mcp_detail(value):
+    """``(base64, mime, note)`` for an image output, or None if it isn't one.
+
+    ``base64`` is None when nothing can be attached; ``note`` then says why.
+    An image over ``MCP_IMAGE_CAP`` is sent downscaled, and ``note`` says so
+    (#483). Otherwise ``note`` is None.
     """
     url = None
     try:
@@ -641,14 +689,48 @@ def _image_for_mcp(value):
             url = _mpl_to_b64(value)
         elif isinstance(value, str) and value.startswith("data:image/") and ";base64," in value:
             url = value
-    except Exception:            # noqa: BLE001 - an unrenderable image stays a stub
-        return None
-    if not url:
-        return None
+        else:
+            return None
+    except Exception as exc:     # noqa: BLE001 - say why, don't fail the run
+        return None, None, f"not attached: the image could not be rendered ({type(exc).__name__}: {exc})"
     header, b64 = url.split(",", 1)
-    if len(b64) > MCP_IMAGE_CAP:
-        return None
-    return b64, header.split(":", 1)[1].split(";", 1)[0]
+    mime = header.split(":", 1)[1].split(";", 1)[0]
+    if len(b64) <= MCP_IMAGE_CAP:
+        return b64, mime, None
+    return _downscale_for_mcp(value if isinstance(value, PIL.Image.Image) else b64)
+
+
+def _downscale_for_mcp(source):
+    """Fit an oversized image under ``MCP_IMAGE_CAP``: ``(b64, mime, note)``."""
+    try:
+        img = source if isinstance(source, PIL.Image.Image) else PIL.Image.open(BytesIO(base64.b64decode(source)))
+        img.load()
+        size = "%dx%d" % img.size
+        small = img.copy()
+        small.thumbnail((MCP_IMAGE_MAX_SIDE, MCP_IMAGE_MAX_SIDE))
+        b64 = _pil_to_b64(small).split(",", 1)[1]
+        mime, kind = "image/png", ""
+        if len(b64) > MCP_IMAGE_CAP:
+            # A photo-like image is still too big as PNG: JPEG it.
+            flat = _png_storable(small) if small.mode not in ("RGB", "L", "RGBA", "LA", "P", "1") else small
+            if flat.mode in ("RGBA", "LA", "P"):
+                flat = flat.convert("RGBA")
+                bg = PIL.Image.new("RGB", flat.size, "white")
+                bg.paste(flat, mask=flat.getchannel("A"))
+                flat = bg
+            elif flat.mode != "RGB":
+                flat = flat.convert("RGB")
+            buf = BytesIO()
+            flat.save(buf, format="JPEG", quality=85)
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            mime, kind = "image/jpeg", " as JPEG"
+        if len(b64) > MCP_IMAGE_CAP:
+            raise ValueError("still too large after downscaling")
+    except Exception:            # noqa: BLE001 - e.g. an SVG data URL
+        return None, None, f"not attached: over {_MCP_LIMIT_TEXT}"
+    note = ("attached as an image content block, downscaled from %s to %dx%d%s "
+            "to fit %s" % (size, small.size[0], small.size[1], kind, _MCP_LIMIT_TEXT))
+    return b64, mime, note
 
 
 # The React major each dash-mantine-components major needs at least. DMC 3
@@ -712,7 +794,7 @@ NO_SOCKET_MESSAGE = (
     "happens under a plain 'gunicorn app:server' deploy: gunicorn's default "
     "sync worker cannot serve socket.io. Build the app with backend='fastapi' "
     "and serve it with 'uvicorn app:server' (pip install 'fast-dash[fastapi]'), "
-    "or run gunicorn with a single eventlet or gevent worker. See "
+    "or run gunicorn with a single gevent worker (-k gevent). See "
     "'Streaming and chat apps' in the deployment guide."
 )
 
@@ -793,7 +875,8 @@ def _summarize_for_history(value):
 
     try:
         import pandas as pd
-        if isinstance(value, pd.DataFrame):
+        if isinstance(value, (pd.DataFrame, pd.Series)):
+            value = _with_index(value)                           # #477
             return {
                 "type": "DataFrame",
                 "shape": list(value.shape),
@@ -1079,6 +1162,36 @@ def _make_output_groups(outputs, update_live, prefix=""):
     return output_groups
 
 
+_DOWNLOAD_SHAPES = (
+    "A Download output takes dict(content=text_or_bytes, filename='report.csv'), "
+    "dcc.send_data_frame(df.to_csv, 'report.csv'), dcc.send_bytes(data, 'report.xlsx'), "
+    "dcc.send_file(path), or a pandas DataFrame (saved as data.csv)."
+)
+
+
+def _download_payload(value):
+    """Normalize a ``Download`` output to the dict ``dcc.Download`` expects (#480).
+
+    A DataFrame becomes a CSV (index labels included, as in tables), and
+    ``bytes`` content is base64-encoded -- left raw, it failed JSON
+    serialization with a 500. Anything else raises naming the accepted shapes,
+    where it used to show "No download available" with nothing in the log.
+    """
+    if isinstance(value, pd.DataFrame):
+        return {"content": _with_index(value).to_csv(index=False), "filename": "data.csv"}
+    if not isinstance(value, dict) or "content" not in value:
+        raise TypeError(f"{_DOWNLOAD_SHAPES} Got {type(value).__name__}.")
+    content = value["content"]
+    if isinstance(content, (bytes, bytearray)):
+        value = {**value, "content": base64.b64encode(bytes(content)).decode("ascii"),
+                 "base64": True}
+    elif isinstance(content, pd.DataFrame):
+        value = {**value, "content": _with_index(content).to_csv(index=False)}
+    elif not isinstance(content, str):
+        raise TypeError(f"{_DOWNLOAD_SHAPES} Got content of type {type(content).__name__}.")
+    return value
+
+
 def _make_download_children(download_dict, component_id):
     """Convert a download dict into a button + hidden dcc.Download pair.
 
@@ -1086,8 +1199,9 @@ def _make_download_children(download_dict, component_id):
     dcc.Store data into dcc.Download, so the browser download only
     fires when the user explicitly clicks.
     """
-    if not isinstance(download_dict, dict) or "content" not in download_dict:
+    if download_dict is None:
         return html.Div("No download available", style={"color": "#868e96", "fontSize": "13px"})
+    download_dict = _download_payload(download_dict)
 
     filename = download_dict.get("filename", "download.txt")
     store_id = f"{component_id}_download_store"
@@ -1108,6 +1222,46 @@ def _make_download_children(download_dict, component_id):
     ])
 
 
+def _with_index(df):
+    """``df`` with a meaningful index moved into leading column(s) (#477).
+
+    ``to_dict(orient="records")`` drops the index, and ``groupby``, ``pivot``,
+    ``describe`` and ``value_counts`` put the row labels there -- so a table
+    showed numbers with nothing saying which row was which. An unnamed integer
+    index (the default, or what filtering and sorting leave) stays hidden.
+    """
+    if isinstance(df, pd.Series):
+        # A single-column groupby returns a Series (#490). Match the string
+        # column IDs used by the table even when the Series name is numeric.
+        df = df.to_frame(name="value" if df.name is None else str(df.name))
+    try:
+        idx = df.index
+        if idx.nlevels == 1 and idx.name is None and (
+            isinstance(idx, pd.RangeIndex) or pd.api.types.is_integer_dtype(idx.dtype)
+        ):
+            return df
+        taken = {str(c) for c in df.columns}
+        names = []
+        for i, n in enumerate(idx.names):
+            base = str(n) if n is not None else ("index" if idx.nlevels == 1 else f"level_{i}")
+            cand, k = base, 1
+            while cand in taken:              # a label that clashes with a column
+                cand = f"{base}_index" if k == 1 else f"{base}_index{k}"
+                k += 1
+            taken.add(cand)
+            names.append(cand)
+        out = df.copy()
+        out.index = out.index.set_names(names)
+        return out.reset_index()
+    except Exception:  # noqa: BLE001 - never lose the table over its labels
+        return df
+
+
+def _df_records(df):
+    """Table rows for display, index included when it carries labels (#477)."""
+    return _with_index(df).to_dict(orient="records")
+
+
 def _as_child_component(value):
     """A renderable component for a rich value headed into a ``children`` slot.
 
@@ -1123,7 +1277,8 @@ def _as_child_component(value):
             return dcc.Graph(figure=value, style=dict(height="100%", width="100%"))
     except ImportError:
         pass
-    if isinstance(value, pd.DataFrame):
+    if isinstance(value, (pd.DataFrame, pd.Series)):
+        value = _with_index(value)                               # #477
         return dash.dash_table.DataTable(
             data=value.to_dict(orient="records"),
             columns=[{"name": str(c), "id": str(c)} for c in value.columns],
@@ -1135,6 +1290,61 @@ def _as_child_component(value):
     if isinstance(value, plt.Figure):
         return html.Img(src=_mpl_to_b64(value), style={"maxWidth": "100%"})
     return None
+
+
+def _is_plain_child(value):
+    """True for what React renders sensibly as ``children`` as it is."""
+    if value is None or isinstance(value, (str, Patch)):
+        return True
+    if isinstance(value, (bool, np.bool_)):
+        return False                 # React draws nothing for a boolean
+    if isinstance(value, (numbers.Number, np.number)):
+        return True
+    if isinstance(value, dash.development.base_component.Component):
+        return True
+    if isinstance(value, (list, tuple)):
+        # A list of components (with text between them) is a layout; a list
+        # of plain values is data that React would run together.
+        return any(isinstance(v, dash.development.base_component.Component) for v in value) and all(
+            isinstance(v, (str, numbers.Number, dash.development.base_component.Component)) or v is None
+            for v in value)
+    return False
+
+
+def _as_text_child(value):
+    """Readable ``children`` for a plain Python value React can't show (#495).
+
+    A list rendered run together (``[3, 14, 15]`` as ``31415``), a boolean or
+    a set showed nothing, and a dict crashed the render, all without an
+    error. Booleans and sets become their text, a flat list its JSON, and a
+    dict or nested list indented JSON in a ``<pre>`` block.
+    """
+    if _is_plain_child(value):
+        return value
+    if isinstance(value, (bool, np.bool_, set, frozenset)):
+        return str(bool(value) if isinstance(value, np.bool_) else value)
+    if isinstance(value, (list, tuple, dict)):
+        flat = isinstance(value, (list, tuple)) and all(
+            v is None or isinstance(v, (str, numbers.Number, np.generic)) for v in value)
+        try:
+            text = json.dumps(value, indent=None if flat else 2, default=_json_default)
+        except (TypeError, ValueError):
+            text = repr(value)
+        if flat:
+            return text
+        return html.Pre(text, className="fd-json-output",
+                        style={"whiteSpace": "pre-wrap", "textAlign": "left", "margin": 0,
+                               "fontSize": "0.9rem", "fontWeight": 400, "lineHeight": 1.45})
+    return str(value)
+
+
+def _json_default(obj):
+    """``json.dumps`` fallback: numpy scalars as numbers, the rest as text."""
+    if isinstance(obj, np.generic):
+        return obj.item()
+    if isinstance(obj, (set, frozenset)):
+        return sorted(obj, key=str)
+    return str(obj)
 
 
 def _get_transform_function(output, tag, component_id, counter, partial_update=False, stream=False, component_property=None):
@@ -1151,11 +1361,14 @@ def _get_transform_function(output, tag, component_id, counter, partial_update=F
         child = _as_child_component(output)
         if child is not None:
             return lambda _value: child
+        if not _is_plain_child(output):
+            return _as_text_child                                 # #495
 
     subclass = type(output)
     _transform_mapper = {plt.Figure: _mpl_to_b64,
                          PIL.Image.Image: _pil_to_b64,
-                         pd.DataFrame: lambda x: x.to_dict(orient="records")}
+                         pd.DataFrame: _df_records,
+                         pd.Series: _df_records}
 
     for class_ in _transform_mapper:
         if issubclass(subclass, class_):
@@ -1327,10 +1540,13 @@ def _transform_inputs(inputs, tags, components=None):
         elif tag == "Image":
             transformed_inputs.append(_b64_to_pil(inp))
 
+        elif tag == "DataFrame":                                    # #466
+            transformed_inputs.append(_csv_uri_to_df(inp, getattr(comp, "id", None)))
+
         elif tag == "Enum":
             transformed_inputs.append(_coerce_enum(inp, comp))
 
-        elif tag == "Literal":
+        elif tag in ("Literal", "Annotated"):
             transformed_inputs.append(_coerce_literal(inp, comp))
 
         elif tag == "Dictionary":
@@ -1343,6 +1559,167 @@ def _transform_inputs(inputs, tags, components=None):
             transformed_inputs.append(inp)
 
     return transformed_inputs
+
+
+class MissingInputError(ValueError):
+    """A required input -- no default, and a hint that doesn't allow None --
+    was left empty. Raised before the callback runs, so the user sees which
+    input to fill instead of an error from inside their own code (#463)."""
+
+
+_VAR_KINDS = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+
+
+def _plain_callable(fn, keep_varargs=False):
+    """``fn`` as a plain function a form can be built from (#468).
+
+    A ``functools.partial`` or an object with ``__call__`` has no ``__name__``
+    (FastDash failed with an AttributeError), and ``*args`` / ``**kwargs``
+    became "Args" / "Kwargs" text boxes. Those get a wrapper with a name,
+    resolved hints and only the parameters a form can fill. Anything else,
+    including agents and graphs (which have ``invoke``), comes back as is.
+
+    With ``keep_varargs`` (explicit ``inputs=`` may feed ``*args`` /
+    ``**kwargs``), variadic parameters stay and are passed straight through.
+    """
+    if inspect.isfunction(fn) or inspect.ismethod(fn):
+        if keep_varargs:
+            return fn
+        try:
+            sig = inspect.signature(fn)
+        except (TypeError, ValueError):
+            return fn
+        if not any(p.kind in _VAR_KINDS for p in sig.parameters.values()):
+            return fn
+        hint_src, name, doc = fn, fn.__name__, fn.__doc__
+    elif isinstance(fn, functools.partial):
+        inner = fn.func
+        while isinstance(inner, functools.partial):
+            inner = inner.func
+        name = getattr(inner, "__name__", type(inner).__name__)
+        hint_src, doc = inner, inner.__doc__
+        if not (inspect.isfunction(inner) or inspect.ismethod(inner)):
+            hint_src = type(inner).__call__
+    elif (callable(fn) and not isinstance(fn, type) and not hasattr(fn, "__name__")
+          and not hasattr(fn, "invoke")):
+        name, doc, hint_src = type(fn).__name__, type(fn).__doc__, type(fn).__call__
+    else:
+        return fn
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return fn
+    try:
+        import typing
+        hints = typing.get_type_hints(hint_src, include_extras=True)
+    except Exception:            # noqa: BLE001 - unresolvable hints: keep raw ones
+        hints = {}
+    params = [p.replace(annotation=hints.get(p.name, p.annotation))
+              for p in sig.parameters.values()
+              if keep_varargs or p.kind not in _VAR_KINDS]
+    ret = hints.get("return", sig.return_annotation)
+    new_sig = sig.replace(parameters=params, return_annotation=ret)
+    positional = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+
+    def wrapper(*args, **kwargs):
+        if keep_varargs:
+            return fn(*args, **kwargs)
+        bound = new_sig.bind(*args, **kwargs)
+        bound.apply_defaults()
+        pos = [bound.arguments[p.name] for p in params if p.kind in positional]
+        kw = {p.name: bound.arguments[p.name] for p in params if p.kind not in positional}
+        return fn(*pos, **kw)
+
+    wrapper.__name__ = wrapper.__qualname__ = name
+    wrapper.__doc__ = doc
+    wrapper.__module__ = getattr(hint_src, "__module__", None) or wrapper.__module__
+    wrapper.__signature__ = new_sig
+    annotations = {p.name: p.annotation for p in params
+                   if p.annotation is not inspect.Parameter.empty and not isinstance(p.annotation, str)}
+    if ret is not inspect.Signature.empty and not isinstance(ret, str):
+        annotations["return"] = ret
+    wrapper.__annotations__ = annotations
+    wrapper._fastdash_wrapped = fn
+    return wrapper
+
+
+def _accepts_none(fn, param):
+    """True when ``param``'s hint allows None: ``Optional[T]``, ``T | None``."""
+    import typing
+    import types as _types
+
+    ann = param.annotation
+    try:
+        ann = typing.get_type_hints(fn, include_extras=True).get(param.name, ann)
+    except Exception:  # noqa: BLE001 - unresolvable hints: fall back to raw
+        pass
+    if ann is inspect.Parameter.empty:
+        return False
+    if isinstance(ann, str):              # an unresolved forward reference
+        return bool(re.search(r"\bOptional\[|(^|\|)\s*None\s*(\||$)|\bNone\b\s*\]", ann))
+    if ann is None or ann is type(None):
+        return True
+    if hasattr(ann, "__metadata__"):      # Annotated[T, ...]
+        ann = typing.get_args(ann)[0]
+    origin = typing.get_origin(ann)
+    if origin is typing.Union or (hasattr(_types, "UnionType") and origin is _types.UnionType):
+        return type(None) in typing.get_args(ann)
+    return False
+
+
+def _is_required_param(fn, param):
+    """No default, not *args/**kwargs, and the hint doesn't accept None."""
+    return (
+        param.default is inspect.Parameter.empty
+        and param.kind not in (param.VAR_POSITIONAL, param.VAR_KEYWORD)
+        and not _accepts_none(fn, param)
+    )
+
+
+def _input_display_label(name, comp=None, prefix=""):
+    """The label the form shows for an input (see ``_make_input_groups``)."""
+    label = getattr(comp, "label_", None) or getattr(comp, "id", None) or name
+    if prefix and label.startswith(prefix):
+        label = label[len(prefix):]
+    return label.replace("_", " ").title()
+
+
+def _missing_input_message(labels):
+    if len(labels) == 1:
+        return f"{labels[0]} is required."
+    return f"{', '.join(labels[:-1])} and {labels[-1]} are required."
+
+
+def _check_required_inputs(fn, values, comps=None, prefix="", names=None):
+    """Raise ``MissingInputError`` when a required input's value is None.
+
+    ``values`` lines up with ``names`` (default: ``fn``'s parameters in order),
+    and ``comps`` with both, for the form labels (#463).
+    """
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return
+    if names is None:
+        names = [n for n, p in params.items()
+                 if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
+    comps = list(comps or [])
+    labels = []
+    for i, (name, value) in enumerate(zip(names, values)):
+        p = params.get(name)
+        if value is None and p is not None and _is_required_param(fn, p):
+            labels.append(_input_display_label(
+                name, comps[i] if i < len(comps) else None, prefix))
+    if labels:
+        raise MissingInputError(_missing_input_message(labels))
+
+
+def _error_notification(exc):
+    """The red notification for an exception raised during a Run."""
+    if isinstance(exc, MissingInputError):
+        return _get_error_notification_component(
+            str(exc), title="Missing input", friendly=False)
+    return _get_error_notification_component(str(exc))
 
 
 def _friendly_error_message(error_text):
@@ -1418,17 +1795,19 @@ def _friendly_error_message(error_text):
     if "memoryerror" in lower:
         return "The operation ran out of memory. Try with smaller inputs or data."
 
-    # Fallback: capitalize first letter
-    return error_text.capitalize() if error_text else "An unexpected error occurred."
+    # Fallback: capitalize the first letter only. str.capitalize() lowercased
+    # the rest, mangling code in the message ("DataFrame" -> "dataframe").
+    return error_text[:1].upper() + error_text[1:] if error_text else "An unexpected error occurred."
 
 
-def _get_error_notification_component(error_text):
+def _get_error_notification_component(error_text, title="Something went wrong",
+                                      friendly=True):
     return [dict(
-        title="Something went wrong",
+        title=title,
         id="show-notify",
         action="show",
         color="red",
-        message=_friendly_error_message(error_text),
+        message=_friendly_error_message(error_text) if friendly else error_text,
         icon=DashIconify(icon="bxs:error"),
         autoClose=8000,
     )]
@@ -1727,3 +2106,92 @@ def _parse_docstring_as_markdown(func, title=None, get_short=False):
         md_list.append(return_line)
 
     return "\n".join(md_list)
+
+
+def _serve_asgi(server, run_kwargs, port):
+    """Serve an ASGI (FastAPI/Quart) app object directly via uvicorn.
+
+    Dash 4.3's ASGI ``run()`` infers a uvicorn import string by walking the
+    call stack (``inspect.stack()[2]``), assuming the user called
+    ``app.run()`` directly. fast_dash adds an extra ``run()`` frame, so that
+    heuristic resolves to a fast_dash module instead of the user's script and
+    uvicorn fails to import the app (#99 for FastDash, #469 for DynamicDash).
+    Serving the app object directly -- what Dash's own threaded branch does --
+    sidesteps the heuristic and blocks like a normal dev server.
+    """
+    import uvicorn
+
+    from .mcp import effective_bind_host
+
+    # Same host resolution Dash's own run() uses (run_kwargs, else $HOST,
+    # else loopback), so the address we bind is the address we warned about.
+    host = effective_bind_host(run_kwargs)
+
+    # Announce the URL, as the Flask backend does ("Dash is running on ...").
+    # Serving the app object bypasses Dash's run(), which prints that line, so
+    # without this the server booted in silence (#170). uvicorn's own
+    # startup/shutdown lines come back at "info" for the same reason.
+    print(f"Dash is running on http://{host}:{port}/\n", flush=True)
+    uvicorn.Server(
+        uvicorn.Config(server, host=host, port=port, log_level="info")
+    ).run()
+
+
+# Shows which file an Upload holds (#464): "sales.csv (1.2 KB), click to
+# replace". Runs in the browser, off the upload's own filename/contents props.
+_UPLOAD_LABEL_JS = """
+function(filename, contents) {
+    if (!filename) { return window.dash_clientside.no_update; }
+    var name = Array.isArray(filename) ? filename.join(", ") : filename;
+    var size = "";
+    if (typeof contents === "string" && contents.indexOf(",") >= 0) {
+        var b64 = contents.slice(contents.indexOf(",") + 1);
+        var pad = b64.endsWith("==") ? 2 : (b64.endsWith("=") ? 1 : 0);
+        var n = Math.floor(b64.length * 3 / 4) - pad;
+        size = " (" + (n < 1024 ? n + " B"
+            : n < 1048576 ? (n / 1024).toFixed(1) + " KB"
+            : (n / 1048576).toFixed(1) + " MB") + ")";
+    }
+    return name + size + ", click to replace";
+}
+"""
+
+
+def _register_upload_labels(app, inputs_with_ids):
+    """Label each ``dcc.Upload`` input with the file it holds (#464).
+
+    Without this the box kept saying "Click to upload" after a file was
+    chosen, so nobody could tell whether the upload worked.
+    """
+    for input_ in inputs_with_ids:
+        if isinstance(input_, dcc.Upload) and isinstance(getattr(input_, "id", None), str):
+            app.clientside_callback(
+                _UPLOAD_LABEL_JS,
+                dash.Output(input_.id, "children"),
+                dash.Input(input_.id, "filename"),
+                dash.State(input_.id, "contents"),
+            )
+
+
+def _df_to_csv_uri(df):
+    """A DataFrame as the CSV data URI an upload widget holds (#466)."""
+    data = df.to_csv(index=False).encode("utf-8")
+    return "data:text/csv;base64," + base64.b64encode(data).decode("ascii")
+
+
+def _csv_uri_to_df(value, name=None):
+    """Parse an uploaded CSV (a ``data:...;base64,...`` URI) into a DataFrame.
+
+    Raises ``ValueError`` naming the input when it isn't a CSV upload, so the
+    user sees why before their function runs (#466).
+    """
+    where = f"Input {name!r}: " if name else ""
+    head, sep, payload = value.partition(",") if isinstance(value, str) else ("", "", "")
+    if not (sep and head.startswith("data:") and head.endswith(";base64")):
+        raise ValueError(f"{where}expected an uploaded CSV file "
+                         "(a data:<mime>;base64,... URI).")
+    try:
+        return pd.read_csv(BytesIO(base64.b64decode(payload)))
+    except Exception as e:  # noqa: BLE001 - any parse failure is the user's file
+        raise ValueError(f"{where}could not read the file as CSV ({e}).") from None
+

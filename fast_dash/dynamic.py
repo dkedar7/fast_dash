@@ -42,8 +42,8 @@ from fast_dash.Components import (
     PasswordInput,
     Slider,
     Switch,
-    Table,
     Text,
+    _table,
     TextArea,
     Upload,
     UploadImage,
@@ -99,12 +99,37 @@ COMPONENT_REGISTRY: dict[str, Any] = {
 # (charts, tables, images, text) — not an input form. Kept deliberately
 # display-only: assistant-built input widgets would be inert (nothing reads them
 # back), so the canvas advertises only components that render output.
-CANVAS_COMPONENT_REGISTRY: dict[str, Any] = {
+class _LazyRegistry(dict):
+    """A registry whose ``_Lazy`` values are built on first read (#460)."""
+
+    def __getitem__(self, key):
+        value = super().__getitem__(key)
+        if isinstance(value, _Lazy):
+            value = value.build()
+            super().__setitem__(key, value)
+        return value
+
+    def get(self, key, default=None):
+        return self[key] if key in self else default
+
+    def values(self):
+        return [self[k] for k in self]
+
+    def items(self):
+        return [(k, self[k]) for k in self]
+
+
+class _Lazy:
+    def __init__(self, build):
+        self.build = build
+
+
+CANVAS_COMPONENT_REGISTRY: dict[str, Any] = _LazyRegistry({
     "Graph": Graph,
-    "Table": Table,
+    "Table": _Lazy(_table),
     "Image": Image,
     "Markdown": Markdown,
-}
+})
 
 
 def _humanize(name: str) -> str:
@@ -390,6 +415,13 @@ class DynamicDash:
         # leaking it to dash.Dash() where it raises an opaque TypeError.
         self._port = dash_kwargs.pop("port", None)
 
+        # Record the backend as FastDash does, so run() and the MCP mount take
+        # the ASGI paths on FastAPI/Quart (#469). Naming "flask" is the default.
+        backend = dash_kwargs.get("backend")
+        if isinstance(backend, str) and backend.lower() == "flask":
+            backend = None
+        self._backend = backend
+
         _warn_on_react_mismatch()
         self.app = dash.Dash(
             __name__,
@@ -398,6 +430,8 @@ class DynamicDash:
             **dash_kwargs,
         )
         self.app.title = title
+        # The WSGI/ASGI app object to hand gunicorn or uvicorn, as on FastDash.
+        self.server = self.app.server
         self.app.layout = self._build_layout()
         self._register_callbacks()
 
@@ -526,6 +560,18 @@ class DynamicDash:
 
     def _register_callbacks(self):
         app = self.app
+
+        # Label an Upload field with the file it holds (#464). Only Upload
+        # fields carry prop "contents" in the form's id pool.
+        from fast_dash.utils import _UPLOAD_LABEL_JS
+
+        upload_id = {"role": "dyn-input", "name": dash.MATCH, "prop": "contents"}
+        app.clientside_callback(
+            _UPLOAD_LABEL_JS,
+            Output(upload_id, "children"),
+            Input(upload_id, "filename"),
+            State(upload_id, "contents"),
+        )
 
         # ----- (i) parent control → form (form-driven) -----------------------
         if self.parent_control is not None and self.spec_resolver is not None:
@@ -726,4 +772,11 @@ class DynamicDash:
 
             # The bind host is only known here, so warn here (#149).
             warn_if_exposed(kwargs)
+        if self._backend:
+            # Dash's ASGI run() guesses the user's module from the call stack
+            # and finds this file instead (#469, as #99 was for FastDash).
+            from fast_dash.utils import _serve_asgi
+
+            _serve_asgi(self.server, kwargs, port)
+            return
         self.app.run(debug=debug, port=port, **kwargs)

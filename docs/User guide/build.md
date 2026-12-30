@@ -1,3 +1,8 @@
+---
+title: Build a Python web app in 10 minutes
+description: How Fast Dash turns a function's name, docstring, type hints and defaults into a web app, and how to set its theme, title and layout.
+---
+
 # 10 minutes to Fast Dash
 
 This quick introduction to Fast Dash is geared mainly toward new users. If you've been here before, use the table of contents to jump to a specific section.

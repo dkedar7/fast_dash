@@ -1,3 +1,8 @@
+---
+title: Inputs, outputs and layouts
+description: Which type hint gives which input or output, how to arrange results, and patterns for tabs, dependent dropdowns, multi-step apps and streaming.
+---
+
 # Usage Patterns
 
 Fast Dash helps build and deploy Proof of Concept (POC) applications lightning fast while having
@@ -40,7 +45,8 @@ Here are some examples:
 | Bounded number | `int` or `float` | A `range(start, stop, step)`. Like Python's `range`, `stop` is excluded: `range(0, 10)` gives a slider from 0 to 9 | `def enter_score(score: int = range(0, 10))` or `def enter_score(score: float = list(np.arange(0, 10, 0.1)))` |
 <b>Images and documents<b>
 | Image | `PIL.Image.Image` | Blank or default image (PIL format) | `def upload_image(image: PIL.Image.Image)` |
-| Any document | Built-in component `Upload` | Blank | `def upload_doc(doc: Upload)` |
+| CSV file, as a table | `pd.DataFrame` | Blank or a default DataFrame | `def summarize(df: pd.DataFrame)` |
+| Any document | Built-in component `Upload` | Blank | `def upload_doc(doc: Upload)`. `doc` is a `data:<mime>;base64,...` string; see [below](#reading-an-uploaded-file) |
 <b>Dates<b>
 | Single date | `datetime.date` or `datetime.datetime` | Blank or default date | `def set_date(date: datetime.date = datetime.date(2023, 1, 1))` |
 <b>Modern type hints<b>
@@ -52,6 +58,48 @@ Here are some examples:
 <b>Reactive inputs<b>
 | Cascading dropdown | Use `depends_on(parent, resolver)` as the default | The parent input's name and a resolver that returns options | `def pick(country: str = ["USA"], state: str = depends_on("country", lambda c: states[c]))` |
 
+A parameter with no default is required: clicking Run with it empty shows, for
+example, "Text is required." and doesn't call the function. Give it a default,
+or hint it `Optional[T]` to receive `None` instead.
+
+
+### Reading an uploaded file
+
+An `Upload` input passes your function the file's contents as a string of the
+form `data:<mime type>;base64,<data>`, not a path. `pd.read_csv(doc)` fails on
+it. Decode the part after the comma to get the bytes:
+
+```python
+import base64
+import io
+
+import pandas as pd
+from fast_dash import FastDash, Upload
+
+def total(csv: Upload) -> pd.DataFrame:
+    data = base64.b64decode(csv.split(",", 1)[1])
+    return pd.read_csv(io.BytesIO(data))
+
+FastDash(callback_fn=total).run()
+```
+
+For a text file, `data.decode("utf-8")` gives the text. Before a file is
+chosen, the value is `None`.
+
+For a CSV you don't need to decode anything: annotate the parameter as
+`pd.DataFrame`. The input becomes a CSV upload and your function gets the
+parsed DataFrame. A file that doesn't parse as CSV is reported as an input
+error before your function runs.
+
+```python
+import pandas as pd
+from fast_dash import FastDash
+
+def summarize(df: pd.DataFrame) -> pd.DataFrame:
+    return df.describe()
+
+FastDash(callback_fn=summarize).run()
+```
 
 ## 2. Setting output components
 
@@ -75,8 +123,31 @@ Here's how to set the desired components using return type hints:
 | Image | `PIL.Image.Image` | `def my_func(...) -> PIL.Image.Image:` |
 | Matplotlib figure | `plt.Figure` | `def my_func(...) -> plt.Figure:` |
 | Plotly graph | Built-in component `Graph` | `def my_func(...) -> Graph:` |
-| Pandas Dataframe | `pd.DataFrame` or built-in component `Table`. Using `Table` lets you set the pagination page size using `Table(page_size=20)` | `def my_func(...) -> pd.DataFrame:` or `def my_func(...) -> Table:` or `def my_func(...) -> Table(page_size=20):` |
+| Pandas Dataframe | `pd.DataFrame` or built-in component `Table`. Using `Table` lets you set the pagination page size using `Table(page_size=20)`. A labeled index (from `groupby`, `pivot`, `describe`) shows as the first column(s) | `def my_func(...) -> pd.DataFrame:` or `def my_func(...) -> Table:` or `def my_func(...) -> Table(page_size=20):` |
+| File download | Built-in component `Download`. See [below](#offering-a-download) for what to return | `def my_func(...) -> Download:` |
 | Conversation (chat) | Built-in component `Chat`. Output must be formatted as a dictionary in the format `{"query": query, "response": response}` | `def my_func(...) -> Chat:` |
+
+### Offering a download
+
+A `Download` output renders a button that saves a file when clicked. Return
+one of:
+
+```python
+from dash import dcc
+from fast_dash import Download, fastdash
+import pandas as pd
+
+@fastdash
+def export(rows: int = 5) -> Download:
+    df = pd.DataFrame({"n": range(rows)})
+    report = dcc.send_data_frame(df.to_csv, "report.csv")
+    return report
+    # or: dict(content=df.to_csv(index=False), filename="report.csv")
+    # or: dcc.send_bytes(xlsx_bytes, "report.xlsx")   (bytes content works in a dict too)
+    # or: df                                           (saved as data.csv)
+```
+
+Any other value shows an error naming these shapes.
 
 ## 3. Arranging output components
 
@@ -253,7 +324,10 @@ The first argument to `depends_on` is the **parameter name** of the parent input
 - a **dict** like `{"data": [...], "value": ...}` — sets either or both;
 - a **scalar** — sets just the dependent's value (e.g. derived numbers, prefilled text).
 
-If the resolver raises an exception, no update fires. Chains work: `A → B → C` is just two `depends_on` declarations.
+A `pd.DataFrame` parent reaches the resolver as the parsed DataFrame, so
+`depends_on("df", lambda df: list(df.columns))` offers the uploaded CSV's
+columns. If the resolver raises an exception, no update fires and a warning
+naming the resolver is logged. Chains work: `A → B → C` is just two `depends_on` declarations.
 
 ## 6. Multi-step pipelines
 
