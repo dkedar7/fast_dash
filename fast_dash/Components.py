@@ -1273,10 +1273,17 @@ class _ResolvedHint:
 
 
 def _select(options, default, start_empty, tag):
-    """A dropdown; an Optional one with a None default starts empty (#487)."""
+    """A dropdown; an Optional one with a None default starts empty (#487).
+
+    A dropdown that is not Optional keeps the option it has: Mantine lets a
+    click on the selected option deselect it by default, which ran the callback
+    with None for an input that has no None (#499).
+    """
     if start_empty:
         return Fastify(dmc.Select(data=options, value=None, clearable=True), "value", tag=tag)
-    return Fastify(dmc.Select(data=options, value=default), "value", tag=tag)
+    return Fastify(
+        dmc.Select(data=options, value=default, allowDeselect=False), "value", tag=tag
+    )
 
 
 def _resolve_typing_hint(hint, default_value=None, nullable=False):
@@ -1580,7 +1587,11 @@ def _get_component_from_input(hint, default_value=None, name=None):
             # Pre-select the first option, as a scalar default pre-fills its
             # input -- otherwise a default Run hands a `str` callback None (#204).
             component = Fastify(
-                dmc.Select(data=default_value, value=_first_option(default_value)),
+                dmc.Select(
+                    data=default_value,
+                    value=_first_option(default_value),
+                    allowDeselect=False,
+                ),
                 "value",
                 tag=_hint_type,
             )
@@ -1863,7 +1874,8 @@ def _get_component_from_input(hint, default_value=None, name=None):
                     # the callback always got None), first option pre-selected.
                     component = Fastify(
                         dmc.Select(data=default_value,
-                                   value=_first_option(default_value)),
+                                   value=_first_option(default_value),
+                                   allowDeselect=False),
                         "value",
                         tag=_default_value_type,
                     )
