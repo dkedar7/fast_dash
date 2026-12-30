@@ -44,7 +44,24 @@ def pytest_setup_options():
     
     return options
 
+import sys
+
 import pytest
+
+
+def pytest_collection_modifyitems(items):
+    """Skip the browser tests on macOS CI (#250).
+
+    Its runners drop clicks and hang at random, so nearly every run was red for
+    no reason. Ubuntu runs these tests on every Python version; macOS still runs
+    all the others. A Mac outside CI runs everything.
+    """
+    if sys.platform != "darwin" or not os.environ.get("CI"):
+        return
+    skip = pytest.mark.skip(reason="browser tests run on Ubuntu in CI (#250)")
+    for item in items:
+        if {"dash_duo", "dash_br"} & set(getattr(item, "fixturenames", ())):
+            item.add_marker(skip)
 
 
 @pytest.fixture(autouse=True)
