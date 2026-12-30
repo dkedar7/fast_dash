@@ -112,3 +112,34 @@ def test_unknown_accent_app_uses_blue_theme():
     served = json.dumps(layout.to_plotly_json(), default=str)
     assert '"primaryColor": "blue"' in served
     assert "indgo" not in served
+
+
+# --- #433 ------------------------------------------------------------------ #
+
+def test_run_rejects_run_kwargs_with_a_clear_error():
+    app = FastDash(callback_fn=greet)
+    called = []
+    app.app.run = lambda **kw: called.append(kw)
+    with pytest.raises(TypeError, match=r"run\(host='0.0.0.0'.*constructor"):
+        app.run(run_kwargs={"host": "0.0.0.0"})
+    assert called == []
+
+
+def test_documented_auth_snippet_form_binds_the_host():
+    # The fixed docs line: FastDash(..., mcp_server=True).run(host="0.0.0.0").
+    def fn(name: str = "world") -> str:
+        return f"Hello, {name}!"
+    app = FastDash(callback_fn=fn, mcp_server=True, mcp_auth="tok")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")      # auth on: no exposure warning
+        seen = _run_kwargs(app, host="0.0.0.0")
+    assert seen["host"] == "0.0.0.0"
+
+
+def test_dynamic_dash_run_rejects_run_kwargs():
+    from fast_dash import DynamicDash
+
+    app = DynamicDash(callback_fn=lambda **kw: "ok")
+    app.app.run = lambda **kw: pytest.fail("reached Dash")
+    with pytest.raises(TypeError, match="run_kwargs"):
+        app.run(run_kwargs={"host": "0.0.0.0"})

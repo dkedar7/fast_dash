@@ -343,6 +343,9 @@ class ChatAppMixin:
             self.state_counter += 1
             result = self.callback_fn(*inputs)
             result = list(result) if isinstance(result, tuple) else [result]
+            from .utils import _check_return_arity
+            _check_return_arity(result, len(self.outputs_with_ids),
+                                getattr(self.callback_fn, "__name__", "callback"))
             outputs = _transform_outputs(result, self.output_tags,
                                          self.outputs_with_ids, self.state_counter)
             # Mirror a manual Run's server-side effect, so describe_app (over MCP)
@@ -950,6 +953,8 @@ class ChatAppMixin:
             import pandas as pd
             if isinstance(content, pd.DataFrame):
                 from dash import dash_table
+                from fast_dash.utils import _with_index
+                content = _with_index(content)                   # #477
                 # Note: dash_table.DataTable does not accept className (dash 4.3),
                 # so the class rides a wrapper Div instead.
                 return html.Div(

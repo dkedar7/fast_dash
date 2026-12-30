@@ -1,4 +1,586 @@
-# Release 0.7.14
+# Release
+
+## Unreleased
+
+### Added
+- **Type to filter a long dropdown** (#500). A single-select with more than
+  10 options, and every `depends_on` dropdown, is now searchable, as the
+  multi-select already was.
+- **`fastdash doctor --stream URL`** (#352) checks that a deployed
+  `stream=True` app really streams. It connects the way the page does, presses
+  Run once, counts the updates that arrive while the function runs, and names
+  the fix when none do. Checked against gunicorn's sync, threaded and gevent
+  workers and uvicorn.
+
+### Fixed
+- **The advice for streaming under gunicorn works again.** The guide and the
+  server warning suggested an eventlet worker, which gunicorn 27 no longer has.
+  They now give the gevent command.
+- **Picking the option a dropdown already shows keeps it** (#499). It blanked
+  the field and the next Run passed `None` to an input that isn't
+  `Optional`. An `Optional` dropdown has a clear button instead, whatever its
+  default. Over MCP, `null` is rejected for a dropdown that can't be empty.
+  Thanks to Vaibhav Lalwani (@vaibhav4046) for the fix (#501).
+- **A pandas Series shows as a table** (#490), in the browser, in chat and
+  over MCP. `df.groupby("city")["sales"].sum()` returned from a
+  `-> pd.DataFrame` function gave an empty table with no error. Thanks to
+  @Debykyl88 for the fix (#491), and to Vaibhav Lalwani, who sent one too
+  (#502).
+
+Thanks also to @ateeqrehman8-mkt, whose PR (#474) worked out the same required
+input check that shipped in 0.7.49.
+
+# Release 0.7.53
+
+## 0.7.53 (2026-12-29)
+
+### Fixed
+- **Plain Python values show readably in a text output** (#495). A list
+  ran together (`[3, 14, 15]` showed as `31415`), `True` and sets showed
+  nothing (a set was a 500), and a dict or list of dicts crashed the render,
+  all without an error. A `bool` or `set` now shows as its text, a flat
+  list as JSON, and a dict or nested list as indented JSON. Strings,
+  numbers and Dash components (or lists of them) are unchanged.
+
+## 0.7.52 (2026-12-28)
+
+### Fixed
+- **An untouched `Optional` dropdown or date passes `None`** (#487).
+  `Optional[Literal[...]] = None` and `Optional[SomeEnum] = None` started
+  on the first option and `Optional[datetime.date] = None` on today, so a
+  filter nobody set was applied anyway. They now start empty and can be
+  cleared. Over MCP, their choices are in `describe_app` again, and
+  `invoke` rejects a value outside them.
+- **`int | None` is the same input as `Optional[int]`** (#488). The `|`
+  spelling fell through to a text area and handed the callback a string
+  (so `5 * 2` gave `'55'` in the browser and `10` over MCP).
+- **`Annotated[float, [0.1, 0.2]]` passes the option itself** (#468), not
+  its string, in the browser and over MCP, as `Literal` already did.
+- **A `functools.partial` or a callable object works as a callback**
+  (#468). It failed with `AttributeError: ... has no attribute
+  '__name__'`; the app is now named after the wrapped function or class.
+- **`*args` and `**kwargs` no longer become "Args" and "Kwargs" text
+  boxes** (#468). They are left out of the form; parameters after `*args`
+  are passed by keyword.
+
+## 0.7.51 (2026-12-27)
+
+### Fixed
+- **An agent sees a large image output** (#483). An image over the MCP
+  image limit (about 3 MB, so any ordinary photo) was dropped from `invoke`
+  and `get_invocation` without a word. It is now sent downscaled to 1568
+  pixels on its longest side (as a JPEG when a PNG is still too big), and
+  its JSON `"image"` entry says so. When no image can be attached,
+  `"image"` gives the reason. The AI agents guide documents the limit.
+- **Image outputs in any PIL mode render** (#468). CMYK (common in
+  print-ready JPEGs), `F`, `PA`, `RGBX` and other modes PNG can't store
+  failed in the browser with "cannot write mode CMYK as PNG" and gave an
+  agent no image. They are converted first: transparent modes to RGBA,
+  `F` and `I` stretched to the full grey range as `imshow` does, the rest
+  to RGB.
+- **An `Annotated[int, range(...)]` slider shows its value and its ends**
+  without a hover (#468), as the `= range(...)` slider already did.
+
+## 0.7.50 (2026-12-26)
+
+### Fixed
+- **DataFrame outputs show their row labels** (#477). A `groupby`,
+  `pivot`, `describe` or `value_counts` result lost its index, so a table
+  showed numbers with nothing saying which row was which. A labeled index
+  now appears as the leading column(s), in the browser table, the MCP
+  records and chat tables. An unnamed integer index (the default, or what
+  filtering and sorting leave) stays hidden.
+- **A long table no longer spills over the outputs below it** when the
+  Bootstrap CSS from jsdelivr fails to load (#478). The mosaic slot's flex
+  layout now also comes from fast-dash's own stylesheet, so the card
+  scrolls. Side-by-side columns still need that CSS (#455).
+- **`depends_on` a `pd.DataFrame` input gives the resolver the parsed
+  DataFrame** (#479), on the browser and MCP paths, so "pick a column from
+  the uploaded CSV" works. A resolver that raises now logs a warning naming
+  it, where it failed silently.
+- **`Download` outputs** (#480): `bytes` content is base64-encoded (it
+  failed with a 500), a DataFrame is accepted and saved as `data.csv`, and
+  any other value shows an error naming the accepted shapes instead of "No
+  download available". The README and Usage patterns now show what to
+  return.
+- A `Download` button downloads on every click, not once per Run (#468).
+- Error notifications keep the case of code names: the fallback lowercased
+  everything after the first letter ("NoneType" showed as "nonetype").
+
+## 0.7.49 (2026-12-25)
+
+### Fixed
+- **An empty required input is named, not passed as `None`** (#463). A
+  parameter with no default (and a hint that doesn't allow `None`) left
+  empty used to reach the callback as `None`: the browser's Run showed an
+  error from inside the user's code ("'NoneType' object has no attribute
+  'copy'") or a wrong result ("Hello, None!"), and MCP `invoke` stopped
+  refusing it once a browser had opened the page. Run now shows "Statement
+  is required." without calling the function, in single, tabbed and steps
+  apps, and `invoke` answers `missing required input(s)` either way.
+  `Optional[T]` and `T | None` hints still receive `None`.
+
+### Changed
+- A callback that ignored an empty required input used to run anyway; it
+  now stops at "X is required." Give such a parameter a default (or an
+  `Optional` hint) to keep running with it empty (#463).
+- The README's 30-second example says to save the code as `app.py` and run
+  `python app.py` (#467).
+
+## 0.7.48 (2026-12-24)
+
+### Added
+- **`pd.DataFrame` as an input type** (#466). `def report(df: pd.DataFrame)`
+  now renders a CSV upload, and the callback gets the parsed DataFrame
+  instead of a text box's string. A DataFrame default starts the upload with
+  that data. Over MCP the input is an `Upload` with `"accepts": "text/csv"`
+  and `"parsed_as": "DataFrame"`, and a value that isn't a CSV data URI that
+  parses is rejected before the callback runs. In the browser, an unreadable
+  file shows an error naming the input.
+
+### Changed
+- The "Unknown or unsupported hint. Assuming text." warning names the
+  parameter and its type, and points to `Upload` and `pd.DataFrame` (#466).
+- In steps mode, a bad input value (such as an unreadable upload) shows the
+  error notification instead of failing the callback.
+
+## 0.7.47 (2026-12-24)
+
+### Fixed
+- **`DynamicDash(backend="fastapi").run()` serves** (#469). It exited with
+  `Attribute "server" not found in module "fast_dash.dynamic"`, the bug #99
+  fixed only for `FastDash`. Both classes now serve the ASGI app object
+  directly through one shared helper. A FastAPI `DynamicDash` also now takes
+  the ASGI MCP paths (`mcp_test_client()`, `mcp_auth`), which it skipped
+  before.
+- **`DynamicDash` has `.server`**, so the deployment guide's
+  `server = app.server` works for it too (#468).
+- **An `Upload` input shows the file it holds** (#464). The box kept saying
+  "Click to upload" after a file was chosen. It now reads, for example,
+  "sales.csv (21 B), click to replace", in `FastDash` and `DynamicDash` forms.
+
+### Documentation
+- **What `Upload` passes to your function** (#465): a
+  `data:<mime>;base64,...` string, not a path. The README, "Fast components"
+  and "Usage patterns" say so, with a CSV example.
+- The "From source" install uses `https://` instead of the retired `git://`
+  protocol (#468).
+
+## 0.7.46 (2026-12-22)
+
+### Fixed
+- **`import fast_dash` no longer warns about `DataTable`** (#460). The `Table`
+  output was built at import, so every import showed Dash's
+  `dash_table.DataTable` deprecation warning (visible in Jupyter and pytest),
+  even in apps with no table. A future Dash that removes `DataTable` would
+  also have broken the import. `Table` is now built the first time an app
+  uses it.
+
+## 0.7.45 (2026-12-21)
+
+### Fixed
+- **Each test can build its own `mcp_test_client()` app** (#457). Only one
+  MCP-enabled app may exist per process, and nothing ever released it: the
+  weakref meant to free the slot on garbage collection never fired, because
+  Dash's tool registry keeps the app alive. A second test that built an app
+  raised `RuntimeError`. Closing an app's last test client (`close()` or
+  leaving a `with` block) now removes that app's tools from the registry and
+  frees the slot. The `RuntimeError` says how, and the testing docs show the
+  `with` form and a pytest fixture.
+
+## 0.7.44 (2026-12-19)
+
+### Fixed
+- **The build-time tuple warning covers single-output annotations** (#452).
+  `def f() -> str: return a, b` builds one output and fails on every run, but
+  only an unannotated function got the warning the README promises. It now
+  fires for any one-output callback whose last `return` is a literal tuple,
+  naming the annotation it found.
+
+## 0.7.43 (2026-12-18)
+
+### Fixed
+- **`set_inputs` names the valid ids on a typo** (#449). For an unknown input
+  id, `set_input` and `invoke` returned `known_ids` but `set_inputs` didn't,
+  so an agent needed an extra `describe_app()` call to recover. It now
+  returns `known_ids` too.
+
+## 0.7.42 (2026-12-17)
+
+### Added
+- **A cold DynamicDash tells the agent to build the form** (#446). Before any
+  form existed, `describe_app()` returned `"inputs": []` with nothing saying
+  why. The `placeholder=` hint went to the browser only. Now it adds a
+  `next_step` saying to call `set_form` (and where to find the types), plus
+  `placeholder` with the hint's text. Both go away once the form has an
+  input.
+
+## 0.7.41 (2026-12-16)
+
+### Added
+- **`aconnect()`, an async MCP client** (#442). `connect()` blocks its thread
+  for each call, so inside an event loop it stalled everything else, and the
+  docs sent async users to the raw `mcp` SDK, whose API changes between
+  releases. `async with fast_dash.aconnect(url) as app:` gives the same
+  methods as coroutines (`await app.invoke(...)`, `await app.layout()`), over
+  the same transport, with no `mcp` package needed. `on_progress` frames
+  arrive on the loop in order, and the callback may be a coroutine function.
+  Cancelling a call asks the server to stop it.
+
+## 0.7.40 (2026-12-15)
+
+### Fixed
+- **`set_form`'s spec shape is discoverable over MCP** (#439). Its input
+  schema was `{"items": {}}`, so an agent following the docs guessed the spec
+  keys and its first call failed. The schema now lists each spec's keys
+  (`name` and `type` required; `label`, `value`, `props`, and `default` as an
+  alias for `value`) with the legal `type` values, and rejects other keys. The
+  tool description gives an example spec, and `list_component_types()` reports
+  the keys under `spec_keys`. The AI agents guide now states the shape and
+  notes that `span` is for the chat canvas only.
+
+## 0.7.39 (2026-12-14)
+
+### Added
+- **`connect()` and `mcp_test_client()` read resources** (#436). Both had a
+  method for every tool, but `dash://layout` and `dash://components` needed
+  the async `mcp` SDK. Now `app.resources` lists the URIs and
+  `app.read_resource(uri)` reads one, returning JSON parsed, other text as
+  `str` and binary as `bytes`. `app.layout()` and `app.components()` are
+  shortcuts for the two Dash resources. An unknown URI raises `MCPError`
+  naming the ones the app serves.
+
+## 0.7.38 (2026-12-13)
+
+### Fixed
+- **The "Require a token on `/mcp`" example runs** (#433). It called
+  `.run(run_kwargs={"host": "0.0.0.0"})`, but `run_kwargs=` is a constructor
+  argument, so the snippet crashed in werkzeug with `run_simple() got an
+  unexpected keyword argument 'run_kwargs'`. It now uses
+  `.run(host="0.0.0.0")`. `FastDash.run()` and `DynamicDash.run()` now reject
+  `run_kwargs=` with a `TypeError` that names both correct forms.
+
+## 0.7.37 (2026-12-12)
+
+### Fixed
+- **The MCP readiness check in the docs covers a token-guarded `/mcp`**
+  (#430). The `curl ... /mcp | grep "mcp stream open"` one-liner sends no
+  credentials, so with `mcp_auth=` or `FASTDASH_MCP_TOKEN` set it got `401`
+  and a health check built on it reported a healthy app as down. The tip now
+  shows the form with `-H "Authorization: Bearer $FASTDASH_MCP_TOKEN"` and
+  links the auth section, which links back. `fastdash doctor --header` help
+  now names `mcp_auth` as well as a proxy.
+
+## 0.7.36 (2026-12-11)
+
+### Added
+- **`mcp_auth=` requires a bearer token on `/mcp`** (#427). `FastDash`,
+  `@fastdash` and `DynamicDash` take `mcp_auth=`: a token string or a list of
+  tokens (checked against `Authorization: Bearer <token>`), or a callable
+  `check(request) -> bool`. Left unset, it reads `$FASTDASH_MCP_TOKEN`, and
+  `False` turns it off. A refused request gets `401` and
+  `WWW-Authenticate: Bearer` before any tool runs, on both the Flask and the
+  FastAPI backend. The web UI is unaffected. With auth on, the non-loopback
+  exposure warnings are not raised. `mcp_test_client()` sends the app's token
+  and takes `headers=`.
+
+## 0.7.35 (2026-12-10)
+
+### Fixed
+- **A chat app's headless `invoke` uses the setting values `describe_app`
+  reports** (#424). A sidebar setting the agent left out reached the callback
+  as its raw annotation default. A `str = ["a", "b"]` dropdown passed the
+  whole list and a `range(0, 10)` slider passed the `range`, while the
+  browser and `describe_app` used `"a"` and `0`. Omitted settings now take
+  the same resolved value the sidebar sends.
+- **A `ColorInput` rejects a string that isn't a color** (#423).
+  `set_input("color", "not-a-color")` returned `ok: true`, and `invoke` then
+  failed inside the callback with Plotly's raw `ValueError`. The widget resets
+  such a value on blur, so the UI could never send it. Now `set_input`,
+  `set_inputs` and `invoke` reject it with a contract error. Hex,
+  `rgb()`/`rgba()`, `hsl()`/`hsla()` and CSS color names pass. The contract
+  now carries `props.format: "#rrggbb"`, as date inputs carry theirs.
+
+## 0.7.34 (2026-12-08)
+
+### Added
+- **An agent can stop a running `invoke`** (#420). A callback that `yield`s
+  stops at its next `yield` when the client sends MCP
+  `notifications/cancelled` for the call, or disconnects while progress is
+  streaming (#371). Generator cleanup runs, the UI shows "The agent cancelled
+  the run", and the call answers `{"ok": false, "cancelled": true}`. Before,
+  the callback ran to the end with no one left to receive the result.
+  `connect(..., timeout=)` now sends that cancel when a call times out and
+  raises `MCPError` saying so; before, the server kept running. Callbacks that
+  don't `yield` still run to completion. Works on Flask and on
+  `backend="fastapi"`.
+
+## 0.7.33 (2026-12-07)
+
+### Fixed
+- **A callback that returns the wrong number of values is an error, not
+  silent data loss** (#417). Returned values were paired with outputs by
+  `zip`, so extra values were dropped and missing ones left outputs empty,
+  with `ok: true` over MCP and nothing in the UI. Now a Run shows an error
+  notification, and `invoke` returns `ok: false` with an error naming both
+  counts. This applies to single-function, tabbed (multi-function) and
+  `steps=` apps, plus chat `run_app`. `DynamicDash` still pads and trims, as
+  before. An unannotated callback whose last line is `return a, b` gets a
+  `UserWarning` when the app is built, pointing to `-> (T1, T2)`. A returned
+  list is still one value.
+  **This can break code:** an app that relied on extra values being dropped
+  now errors on each run. Return exactly one value per output.
+
+## 0.7.32 (2026-12-06)
+
+### Added
+- **`list_component_types` says how to use each type, not just its name**
+  (#411). It now returns `common_props`, each type's usual props (a Slider's
+  `min`/`max`/`step`/`marks`, a Select's `data`), so an agent can build a
+  valid `set_form` spec without first hitting the #405 rejection.
+  `list_component_types(component_type="Slider")` gives one type in full:
+  `allowed_props` (everything `set_form` accepts), `enforced_props` (what
+  `set_input`/`invoke` check values against) and `value_prop`. `types` and
+  `display_only` are unchanged.
+- **`describe_app` names each cascading input's parent** (#409). An input
+  declared with `depends_on("country", ...)` now carries
+  `"depends_on": "country"`, so an agent can see from the contract that the
+  input's options and value follow that parent, and set parents first. It
+  is the same edge `set_input` already reported after the fact under
+  `"updated"`. Independent inputs don't get the key.
+
+### Fixed
+- **A Plotly figure output carries `"type": "Figure"` in full payloads too**
+  (#410). Only summaries had it (`get_invocation.outputs_summary`, a
+  summarized `describe_app` `current_value`). `invoke`, `get_invocation.outputs`
+  and a small `describe_app` `current_value` returned a bare
+  `{"data", "layout"}`, so the token came and went with the tool and the
+  figure's size, the instability #399 fixed for DataFrame. Code that rebuilds
+  a figure with `go.Figure(payload)` must now drop the `type` key first.
+
+## 0.7.31 (2026-12-02)
+
+### Fixed
+- **`set_form` rejects a prop name the widget doesn't have** (#405). A typo
+  such as `"minimum"` for a Slider's `"min"` was dropped by Dash, so the form
+  built with no bound while `set_form` returned `ok: true` and `describe_app`
+  echoed the typo back as a real prop. Now the whole form is refused, as an
+  unknown `type` already was, with a "did you mean" hint and the widget's
+  allowed props. `props` that isn't an object, and `id` (Fast Dash assigns
+  it), are refused too. The check lives in the spec builder, so a
+  `spec_resolver` or chat-canvas spec with a misspelled prop now raises
+  instead of rendering without it.
+
+## 0.7.30 (2026-12-01)
+
+### Added
+- **`fastdash doctor --header "Name: value"` and `--bearer-env VAR`** (#402).
+  `doctor --mcp` (and `--app`) can now check an `/mcp` that a proxy guards,
+  the setup the AI-agents guide recommends. `--header` is repeatable;
+  `--bearer-env VAR` sends `Authorization: Bearer` with the token from that
+  environment variable, keeping it out of the command line and CI logs.
+  `check_mcp(headers=)` is the library form. A 401 or 403 now says whether
+  credentials were sent and how to pass them, and fails at once even with
+  `--wait`. The report names the headers sent, never their values, and
+  `--config` doesn't copy them into the client config.
+
+## 0.7.29 (2026-11-30)
+
+### Fixed
+- **A DataFrame output's `type` is `"DataFrame"` in every MCP payload**
+  (#399). `invoke` and `get_invocation.outputs` said `"dataframe"`, while
+  `get_invocation.outputs_summary` and a summarized `describe_app`
+  `current_value` said `"DataFrame"`, so the token flipped with the tool and
+  the table's size. It is now `"DataFrame"` everywhere, like `"Figure"` and
+  `"Image"` and as the AI-agents guide shows. An agent that matched
+  `"dataframe"` should match `"DataFrame"`.
+
+## 0.7.28 (2026-11-28)
+
+### Added
+- **`fastdash doctor --app TARGET`** (#395). Starts the app itself on a free
+  local port, runs the same check as `--mcp` once it is up, and always stops
+  it, so it is one self-contained CI step. TARGET is a script that calls
+  `.run()` (`app.py`), a script and its app object (`app.py:app`), or a
+  module and its app object (`mypkg.server:app`). The app's own `run()`
+  serves on doctor's port with the reloader off. It waits up to 60s
+  (`--wait` changes that); if the app exits first, the check fails at once
+  with its exit code and last output. `--invoke`, `--json` and `--timeout`
+  work as with `--mcp`; `--config`/`--write` need `--mcp`, since the
+  temporary port is gone once the check ends.
+
+## 0.7.27 (2026-11-27)
+
+### Added
+- **`fastdash doctor --mcp URL --wait [SECONDS]`** (#392). The check becomes
+  a startup gate: while the app is unreachable, `/mcp` still serves the web
+  page, or nothing answers, it retries with a short backoff and exits 0 as
+  soon as the check passes (status 1 with the last problem if the window,
+  30s by default, runs out). A failure from a server that did answer, such
+  as a bad contract or a failed `--invoke`, still fails at once. `--timeout`
+  bounds each attempt, and `--config`/`--write` run once after the passing
+  attempt. `check_mcp(wait=)` is the library form.
+
+## 0.7.26 (2026-11-26)
+
+### Added
+- **`fastdash doctor --mcp URL --config CLIENT --write`** (#389). After a
+  healthy check, it merges the app's server entry into the client's project
+  config file (`.mcp.json`, `.cursor/mcp.json` or `.vscode/mcp.json`, or
+  `--config-path PATH`) instead of printing it. It creates the file if
+  needed and keeps every server already there. Re-running changes nothing. A
+  different entry under the same name is only replaced with `--force`, and a
+  file with comments is never rewritten (the entry to add by hand is printed
+  instead); both exit with status 1. With `--json`, the outcome is under
+  `"wrote"` or `"write_error"`.
+
+## 0.7.25 (2026-11-25)
+
+### Fixed
+- **`stream=True` frames show in the browser as they arrive** (#386). The
+  page showed a skeleton for the whole run and then only the final value, on
+  both backends. On Flask, the outputs were never registered for the stream,
+  so the browser received each frame and dropped it; on both backends, the
+  run's loading skeleton hid the output until the callback returned. Each
+  frame now replaces the output as it arrives, and the first one lifts the
+  skeleton. Flask frames are also sent in the output's own shape (a
+  DataFrame as a table, an image as an image), as on FastAPI.
+
+## 0.7.24 (2026-11-24)
+
+### Added
+- **`fastdash doctor --mcp URL --config claude|cursor|vscode|all`** (#383).
+  After a healthy check, it prints the paste-ready MCP client config for the
+  URL it just connected to, in each client's own shape (`mcpServers` for
+  Claude Code and Cursor, `servers` for VS Code), named after the app's title
+  (`Plot Bars` -> `plot-bars`). Claude Code also gets the `claude mcp add`
+  line. With `--json` the configs are under `"config"`. Nothing is printed
+  after a failed check.
+
+## 0.7.23 (2026-11-23)
+
+### Changed
+- **An agent is told when a secret was masked out of an output** (#380). A
+  `PasswordInput`'s value is masked from outputs by its text, so a short or
+  common secret also masks the same text where it means something else (with
+  `pin="42"`, every `42` becomes `********`). That stays, since any of them
+  could be the PIN, but it is no longer silent: `invoke` and `get_invocation`
+  list the masked outputs under `"redacted"`, and `describe_app` marks such an
+  output `"redacted": true`. The AI-agents guide's Secrets note explains it.
+
+## 0.7.22 (2026-11-22)
+
+### Added
+- **The browser shows when an agent changes the app** (#377). With
+  `mcp_server=True`, an agent's change used to reach the live page as a bare
+  value change, the same as the human's own edit. Each one now also shows a
+  short notice in the corner of the page: "An agent set n = 42", "An agent is
+  running the app with factor = 5" (sent when the run starts), "An agent
+  rebuilt the form (2 fields)", or "The agent's run failed (ValueError)". A
+  `PasswordInput` value is masked, long values are shortened, and a rejected
+  call shows nothing. Works on Flask, `backend="fastapi"` and `DynamicDash`.
+  Pass `agent_activity=None` to keep the mirror silent.
+
+## 0.7.21 (2026-11-21)
+
+### Fixed
+- **A `mosaic` with more cells than outputs now fails at construction**
+  (#374). `mosaic="ABC"` with a two-output function was accepted silently,
+  and the extra letter rendered as literal text in its own grid cell. The
+  #296 check covered only too few cells; it now requires exactly one letter
+  per output and names the mismatch either way, as the runtime `set_layout`
+  path already did.
+
+## 0.7.20 (2026-11-20)
+
+### Added
+- **An agent can watch a long run while `invoke` runs** (#371). A callback
+  that `yield`s shows each frame in the browser as it comes, but an agent's
+  `invoke` only returned the final value. Now, when the `invoke` call carries
+  an MCP `progressToken` (the official SDK sends one when you pass
+  `progress_callback=`), each yielded frame arrives as a
+  `notifications/progress` while the run goes on, and the result is the final
+  value as before. A frame's message is its text; a multi-output frame is a
+  JSON object keyed by output id, a table or figure is its summary, a
+  `PasswordInput` value is masked, and a frame over 2,000 characters keeps
+  its last 2,000. From Python, `connect(url).invoke(..., on_progress=print)`
+  gets the frames as they arrive. Works on Flask and `backend="fastapi"`.
+  Without a `progressToken`, `invoke` answers exactly as before. See "Watch a
+  long run" in the AI-agents guide.
+
+## 0.7.19 (2026-11-19)
+
+### Fixed
+- **`set_inputs` is all or nothing, like `invoke`** (#368). One rejected value
+  used to leave the call's valid values set while the call reported
+  `ok: false`, so the next `invoke()` ran on a half-changed mirror and
+  reported success with a wrong result. Now a rejected call changes nothing
+  and returns `{"ok": false, "applied": {}, "errors": {...}}`. Values are still
+  checked in order, so a `depends_on` child is validated against a parent set
+  in the same call.
+
+### Changed
+- **`describe_app` stays small after a run with a large output** (#366). An
+  output's `current_value` embedded the whole last-run value, so one run of a
+  100-row table made every later `describe_app` 55x bigger. A value up to
+  2,000 characters of JSON is still shown whole. A larger one is a compact
+  summary (a table's shape and columns, a figure's trace count, long text's
+  length and preview), marked `current_value_summarized: true`, with the
+  `history_index` that `get_invocation` returns it from in full. The AI-agents
+  guide now documents output `current_value`.
+
+## 0.7.18 (2026-11-17)
+
+### Fixed
+- **The no-auth `/mcp` warning now reaches gunicorn/uvicorn deploys** (#363).
+  It lived only in `run()`, which `gunicorn app:server` and
+  `uvicorn app:server` never call, and fast_dash never sees their bind host. So
+  a deployed `mcp_server=True` app served an unauthenticated `/mcp` with no
+  warning at all. Now the route itself warns, once, the first time a request
+  reaches it from a non-loopback address, naming that address. Loopback
+  clients stay silent, and an app whose `run()` already warned doesn't warn
+  twice. The deployment and AI-agents guides say so.
+
+## 0.7.17 (2026-11-16)
+
+### Fixed
+- **The Claude Code plugin skill says a `bool` is a Switch** (#360). Since
+  0.7.10 a `bool` input renders a Switch, and `describe_app` tags it
+  `Switch`, but the skill still said Checkbox in three places. No `Checkbox`
+  component or `set_form` type exists, so an agent following it described the
+  wrong widget. The README's "how it works" line said the same and is fixed
+  too. The skill's theme note now points to `accent=` for the Mantine accent
+  color. The plugin version is now 0.7.17, so installed copies update.
+
+## 0.7.16 (2026-11-15)
+
+### Added
+- **`fastdash doctor --mcp URL --invoke` runs the app once** (#357). Without
+  it, the check stops at `describe_app`, so an app whose callback raises on
+  every run was reported healthy. `--invoke` also calls the `invoke` tool with
+  the app's current values and fails with exit 1 if the callback raises, an
+  input has no value, or the app rejects an input. `--invoke-input NAME=VALUE`
+  (repeatable) supplies values and implies `--invoke`. `--json` adds the
+  result. It runs the real callback, so it is off by default.
+
+### Fixed
+- **`doctor --mcp` failures read as themselves.** A failure found inside the
+  MCP session, such as missing Fast Dash tools, was printed as
+  `ExceptionGroup: ...`. The report now shows the message alone.
+
+## 0.7.15 (2026-11-14)
+
+### Added
+- **`fast_dash.connect(url)` drives a running app from Python** (#354). It
+  returns a client with the same methods as `app.mcp_test_client()`, but it
+  talks over HTTP to an app in another process, container or machine:
+  `with connect("http://127.0.0.1:8080/mcp") as app: app.invoke(inputs={"n": 12})`.
+  Calls block until they return and give back the tool's JSON as a dict, with
+  image outputs in `.images`. It uses only the standard library, so it needs no
+  `asyncio` and no `mcp` package. Errors say what went wrong: the server can't be
+  reached, nothing is mounted at the path, the URL returned a web page, or the
+  session ended. `headers=` and `timeout=` are optional. The AI-agents guide's
+  "Drive it from Python" section now uses it instead of the async SDK example.
 
 ## 0.7.14 (2026-11-12)
 

@@ -28,6 +28,8 @@ from .Components import (
 )
 
 from .utils import (
+    _plain_callable,
+    _register_upload_labels,
     _warn_on_react_mismatch,
     _warn_no_socket,
     _bootswatch_name,
@@ -39,7 +41,11 @@ from .utils import (
     _make_input_groups,
     _make_output_groups,
     _transform_inputs,
+    _check_required_inputs,
+    _error_notification,
     _transform_outputs,
+    _check_return_arity,
+    _warn_unannotated_tuple_return,
     theme_mapper,
     _infer_variable_names,
     _parse_docstring_as_markdown,
@@ -418,6 +424,8 @@ class FastDash(ChatAppMixin):
         mcp_server=False,
         mcp_port=8001,
         mcp_host="127.0.0.1",
+        agent_activity="notify",
+        mcp_auth=None,
         **kwargs
     ):
         """
@@ -507,6 +515,18 @@ class FastDash(ChatAppMixin):
                 Only used for a LangGraph agent (a graph / spec string / auto-built assistant); a plain \
                 ``(query, ctx)`` chat callable ignores this silently. Entries are validated at construction. \
                 Defaults to None.
+
+            agent_activity (str or None, optional): With ``mcp_server=True``, ``"notify"`` shows a short notice \
+                in the browser each time an agent sets an input, runs the app or rebuilds the form, so a human \
+                watching can tell the agent's change from their own. ``None`` keeps the mirror silent. \
+                Defaults to "notify".
+
+            mcp_auth (str, list of str, callable, None or False, optional): With ``mcp_server=True``, require \
+                credentials on the ``/mcp`` route (the web UI is unaffected). A token string or a list of \
+                tokens requires ``Authorization: Bearer <token>`` on every ``/mcp`` request; a callable \
+                ``check(request) -> bool`` runs your own check. A refused request gets ``401`` before any tool \
+                runs. ``None`` reads the token from the ``FASTDASH_MCP_TOKEN`` env var if it is set, else no auth; \
+                ``False`` turns auth off even if it is set. Defaults to None.
         """
 
         # Detect pipeline (steps) mode
@@ -515,11 +535,22 @@ class FastDash(ChatAppMixin):
         self.mcp_server_enabled = bool(mcp_server)
         self.mcp_port = mcp_port
         self.mcp_host = mcp_host
+        from .mcp import check_agent_activity, check_mcp_auth
+        self.agent_activity = check_agent_activity(agent_activity)
+        # Validated even without mcp_server, so a bad value fails at once (#427).
+        _auth = check_mcp_auth(mcp_auth)
+        self._mcp_auth = _auth if self.mcp_server_enabled else None
+        if not self.mcp_server_enabled and mcp_auth not in (None, False):
+            warnings.warn("mcp_auth has no effect without mcp_server=True.",
+                          stacklevel=2)
         self._mcp_thread = None
         self._mcp_state = None
         if self.mcp_server_enabled:
             from .mcp import MCPState
             self._mcp_state = MCPState()
+            # With mcp_server=True, an agent's set_input / invoke shows a notice
+            # in the browser so a human can tell it from their own edit (#377).
+            self._mcp_state.notify_activity = self.agent_activity == "notify"
             # The exposure warning lives in run(), keyed off the host we
             # actually bind to -- see mcp.warn_if_exposed (#149).
 
@@ -532,6 +563,17 @@ class FastDash(ChatAppMixin):
                 "functions), `steps` (a list of step functions), or an agent in "
                 "`chat=`. Got neither."
             )
+
+        # partials, callable objects and *args/**kwargs functions get a plain
+        # function face, so every introspection site below just works (#468).
+        # Explicit inputs= may feed *args/**kwargs, so those stay then.
+        _keep = inputs is not None
+        if isinstance(callback_fn, list):
+            callback_fn = [_plain_callable(f, _keep) for f in callback_fn]
+        elif callback_fn is not None:
+            callback_fn = _plain_callable(callback_fn, _keep)
+        if self.is_steps:
+            steps = self.steps = [_plain_callable(f, _keep) for f in steps]
 
         # Detect multi-function mode (suppressed if steps mode is active)
         self.is_multi = isinstance(callback_fn, list) and not self.is_steps
@@ -952,6 +994,8 @@ class FastDash(ChatAppMixin):
             None if inputs is None else self.inputs,
             None if outputs is None else self.outputs,
         )
+        if outputs is None:
+            _warn_unannotated_tuple_return(callback_fn, len(self.outputs))
         self.update_live = (
             True
             if (isinstance(self.inputs, list) and len(self.inputs) == 0)
@@ -965,6 +1009,7 @@ class FastDash(ChatAppMixin):
         # Assign IDs to components
         self.inputs_with_ids = _assign_ids_to_inputs(self.inputs, self.callback_fn)
         self.outputs_with_ids = _assign_ids_to_outputs(self.outputs, self.callback_fn)
+        self._mark_streaming_outputs(self.outputs_with_ids)
         # Attach per-input help text from the callback docstring (rendered as a
         # caption under each input label).
         _param_docs = _parse_param_docs(self.callback_fn)
@@ -1026,6 +1071,7 @@ class FastDash(ChatAppMixin):
             fn_output_labels = _infer_variable_names(fn, upper_case=True)
             fn_inputs = _infer_input_components(fn)
             fn_outputs = _infer_output_components(fn, None, fn_output_labels)
+            _warn_unannotated_tuple_return(fn, len(fn_outputs))
 
             fn_update_live = (
                 True if (isinstance(fn_inputs, list) and len(fn_inputs) == 0)
@@ -1037,6 +1083,7 @@ class FastDash(ChatAppMixin):
 
             inputs_with_ids = _assign_ids_to_inputs(fn_inputs, fn, prefix=prefix)
             outputs_with_ids = _assign_ids_to_outputs(fn_outputs, fn, prefix=prefix)
+            self._mark_streaming_outputs(outputs_with_ids)
 
             ack_mask = [
                 False if (not hasattr(input_, "ack") or (input_.ack is None)) else True
@@ -1124,6 +1171,7 @@ class FastDash(ChatAppMixin):
             step_title = re.sub("[^0-9a-zA-Z]+", " ", fn.__name__).title()
             fn_output_labels = [step_title + " Output"]
             fn_outputs = _infer_output_components(fn, None, fn_output_labels)
+            _warn_unannotated_tuple_return(fn, len(fn_outputs))
 
             inputs_with_ids = _assign_ids_to_inputs(fn_inputs, user_fn, prefix=prefix)
             outputs_with_ids = _assign_ids_to_outputs(fn_outputs, fn, prefix=prefix)
@@ -1442,17 +1490,23 @@ class FastDash(ChatAppMixin):
             user_input_vals = list(input_values[
                 input_offset:input_offset + len(sd["inputs_with_ids"])
             ])
-            user_input_vals = _transform_inputs(user_input_vals, sd["input_tags"],
-                                                sd["inputs_with_ids"])
-            for (pname, _pobj), val in zip(sd["user_params"], user_input_vals):
-                kwargs[pname] = val
-
-            # 3) Execute and cache the result
+            # 3) Execute and cache the result. Input parsing is inside the try
+            # so a bad upload (an unreadable CSV, #466) shows as a notification.
             try:
+                user_input_vals = _transform_inputs(user_input_vals, sd["input_tags"],
+                                                    sd["inputs_with_ids"])
+                _check_required_inputs(
+                    fn, user_input_vals, sd["inputs_with_ids"], prefix=sd["prefix"],
+                    names=[pname for pname, _pobj in sd["user_params"]])   # #463
+                for (pname, _pobj), val in zip(sd["user_params"], user_input_vals):
+                    kwargs[pname] = val
                 result = _drain_generator(fn(**kwargs))
+                _check_return_arity(
+                    list(result) if isinstance(result, tuple) else [result],
+                    len(sd["outputs_with_ids"]), getattr(fn, "__name__", "callback"))
             except Exception as e:
                 traceback.print_exc()
-                notification = _get_error_notification_component(str(e))
+                notification = _error_notification(e)
                 return ([dash.no_update] * len(all_output_targets)
                         + [notification, False, completed_set])
             cache[current_idx] = result
@@ -1535,19 +1589,22 @@ class FastDash(ChatAppMixin):
             next_disabled = current_idx not in (completed_set or [])
             return styles + [back_disabled, next_disabled]
 
-    def mcp_test_client(self):
+    def mcp_test_client(self, headers=None):
         """A synchronous client for this app's MCP tools, for tests (#325).
 
         Calls go through the real ``/mcp`` route in-process: no server, port
-        or ``asyncio``. See ``fast_dash.mcp.MCPTestClient``.
+        or ``asyncio``. With a token ``mcp_auth``, it sends the app's first
+        token; ``headers=`` adds or overrides request headers (#427). See
+        ``fast_dash.mcp.MCPTestClient``.
         """
         from fast_dash.mcp import MCPTestClient
 
-        return MCPTestClient(self)
+        return MCPTestClient(self, headers=headers)
 
     def run(self, debug=None, port=None, host=None, **kwargs):
         """Start the server. Keyword arguments (``debug``, ``port``, ``host``,
         and any other Dash ``run()`` option) override the constructor's (#205)."""
+        _reject_run_kwargs(kwargs)
         overrides = dict(kwargs)
         for key, val in (("debug", debug), ("port", port), ("host", host)):
             if val is not None:
@@ -1574,35 +1631,11 @@ class FastDash(ChatAppMixin):
         )
 
     def _run_asgi(self):
-        """Serve the ASGI (FastAPI/Quart) app object directly via uvicorn.
+        """Serve the ASGI (FastAPI/Quart) app object directly; see
+        ``fast_dash.utils._serve_asgi`` (#99)."""
+        from .utils import _serve_asgi
 
-        Dash 4.3's ASGI ``run()`` infers a uvicorn import string by walking the
-        call stack (``inspect.stack()[2]``), assuming the user called
-        ``app.run()`` directly. fast_dash adds an extra ``run()`` frame, so that
-        heuristic resolves to ``fast_dash/fast_dash.py`` instead of the user's
-        script and uvicorn fails to import the app (issue #99). Serving the app
-        object directly — exactly what Dash's own threaded branch does — sidesteps
-        the import-string heuristic entirely and blocks like a normal dev server.
-        """
-        import uvicorn
-
-        from .mcp import effective_bind_host
-
-        # Same host resolution Dash's own run() uses (run_kwargs, else $HOST,
-        # else loopback), so the address we bind is the address we warned about.
-        host = effective_bind_host(self.run_kwargs)
-        port = self.run_kwargs.get("port", self.port)
-
-        # Announce the URL, as the Flask backend does ("Dash is running on
-        # ..."). Serving the ASGI app object bypasses Dash's own run(), which is
-        # what prints that line, and uvicorn at log_level="warning" says nothing
-        # either -- so this path booted in total silence: no URL to open and no
-        # way to tell a running server from a hung one (issue #170). uvicorn's
-        # own startup/shutdown lines come back at "info" for the same reason.
-        print(f"Dash is running on http://{host}:{port}/\n", flush=True)
-        uvicorn.Server(
-            uvicorn.Config(self.app.server, host=host, port=port, log_level="info")
-        ).run()
+        _serve_asgi(self.app.server, self.run_kwargs, self.run_kwargs.get("port", self.port))
 
     def _start_mcp_server(self):
         """Mount Dash's native MCP server on this app (shared port, ``/mcp``).
@@ -1623,8 +1656,9 @@ class FastDash(ChatAppMixin):
 
         # Native Dash MCP shares the web app's host/port; agents connect at
         # http://<host>:<port>/mcp. The legacy mcp_port/mcp_host kwargs are
-        # retained for compatibility but no longer open a second port. The
-        # exposure warning is run()'s job: the bind host is only final there.
+        # retained for compatibility but no longer open a second port. run()
+        # warns about a non-loopback bind host; under gunicorn/uvicorn, which
+        # never call run(), the route warns on its first off-box request (#363).
         enable_mcp(self)
 
     def _register_mcp_mirror(self):
@@ -1682,9 +1716,35 @@ class FastDash(ChatAppMixin):
                 state.inputs[c.id] = _jsonify_for_mcp(v)
             return None
 
+        from dash import no_update
+
+        from .mcp import agent_notifications
+
+        # agent_activity="notify": agent notices go to the toast container
+        # (#377). They ride the input drain below, so they cost no extra
+        # request per tick; an app with no inputs gets a drain of its own.
+        notify = state.notify_activity
+        notice_out = (
+            [Output("notification-container", "sendNotifications", allow_duplicate=True)]
+            if notify else []
+        )
+
+        def _notices():
+            if not notify:
+                return []
+            notes = state.pop_pending_notices()
+            return [agent_notifications(notes) if notes else no_update]
+
         # No-op early-return when inputs_with_ids is empty: nothing to
         # drain to, no callback to register.
         if not self.inputs_with_ids:
+            if notify and not self._backend:
+                @self.app.callback(
+                    notice_out, Input("_mcp_poll", "n_intervals"),
+                    prevent_initial_call=True,
+                )
+                def _mcp_drain_notices(_n):
+                    return _notices()
             return
 
         # ASGI backend: push in real time over a persistent WebSocket callback
@@ -1693,21 +1753,21 @@ class FastDash(ChatAppMixin):
             self._register_mcp_ws_drain()
             return
 
-        from dash import no_update
-
         @self.app.callback(
             [
                 Output(c.id, c.component_property, allow_duplicate=True)
                 for c in self.inputs_with_ids
-            ],
+            ] + notice_out,
             Input("_mcp_poll", "n_intervals"),
             prevent_initial_call=True,
         )
         def _mcp_drain(_n):
             pending = state.pop_pending_inputs()
             if not pending:
-                return [no_update] * len(self.inputs_with_ids)
-            return [pending.get(c.id, no_update) for c in self.inputs_with_ids]
+                values = [no_update] * len(self.inputs_with_ids)
+            else:
+                values = [pending.get(c.id, no_update) for c in self.inputs_with_ids]
+            return values + _notices()
 
         # Output drain: invoke() → state.pending_outputs → browser output
         # components. Lets agent-triggered callbacks render in the live UI.
@@ -1750,6 +1810,8 @@ class FastDash(ChatAppMixin):
 
         from dash import ctx, no_update, set_props
 
+        from .mcp import agent_notifications
+
         state = self._mcp_state
         input_props = {c.id: c.component_property for c in self.inputs_with_ids}
 
@@ -1760,6 +1822,11 @@ class FastDash(ChatAppMixin):
                 pend_in = state.pop_pending_inputs()
                 for cid, value in pend_in.items():
                     set_props(cid, {input_props.get(cid, "value"): value})
+
+                notes = state.pop_pending_notices()             # #377
+                if notes:
+                    set_props("notification-container",
+                              {"sendNotifications": agent_notifications(notes)})
 
                 pend_out = state.pop_pending_outputs()
                 if pend_out:
@@ -2239,6 +2306,8 @@ class FastDash(ChatAppMixin):
                 if ctx.triggered_id == "submit_inputs" or (
                     self.update_live is True and None not in input_args
                 ):
+                    _check_required_inputs(self.callback_fn, inputs,
+                                           self.inputs_with_ids)    # #463
                     self.app_initialized = True
 
                     if self._native_stream:
@@ -2262,6 +2331,9 @@ class FastDash(ChatAppMixin):
 
                         else:
                             self.output_state = [output_state]
+                        _check_return_arity(
+                            self.output_state, len(self.outputs_with_ids),
+                            getattr(self.callback_fn, "__name__", "callback"))
 
                         # Transform outputs to fit in the desired components
                         self.output_state = _transform_outputs(
@@ -2320,7 +2392,7 @@ class FastDash(ChatAppMixin):
 
             except Exception as e:
                 traceback.print_exc()
-                notification = _get_error_notification_component(str(e))
+                notification = _error_notification(e)
 
                 return (self.output_state_default + [notification, False]
                         + _extra())
@@ -2348,6 +2420,8 @@ class FastDash(ChatAppMixin):
                 for mask, ack in zip(self.ack_mask, list(args)[:-1])
             ]
             return ack_components + [[]]
+
+        _register_upload_labels(self.app, self.inputs_with_ids)     # #464
 
         # Set layout callbacks
         if not self.minimal:
@@ -2395,15 +2469,18 @@ class FastDash(ChatAppMixin):
                 parent_component.component_property,
                 inp.id,
                 resolver,
+                parent=parent_component,
             )
 
     @staticmethod
-    def _apply_dependency_resolver(resolver, parent_value):
+    def _apply_dependency_resolver(resolver, parent_value, parent=None):
         """Apply a depends_on resolver and map the result to (data, value).
 
         Pure helper, extracted so tests can exercise the resolver contract
         without needing a Dash request context. Returns ``(data, value)``
         where each slot is either a concrete update or ``dash.no_update``.
+        ``parent`` is the parent input's component: a ``pd.DataFrame`` parent
+        reaches the resolver parsed, as it reaches the callback (#479).
         """
         import dash as _dash
 
@@ -2411,8 +2488,16 @@ class FastDash(ChatAppMixin):
             return _dash.no_update, _dash.no_update
 
         try:
+            if getattr(parent, "tag", None) == "DataFrame":
+                from fast_dash.utils import _csv_uri_to_df
+                parent_value = _csv_uri_to_df(parent_value, getattr(parent, "id", None))
             result = resolver(parent_value)
-        except Exception:
+        except Exception as e:  # noqa: BLE001 - a failing resolver leaves the child as is
+            # The docs promise no update fires; say why, or the author can't
+            # tell an empty dropdown from a broken resolver (#479).
+            logging.getLogger("fast_dash").warning(
+                "depends_on resolver %s raised %s: %s. The dependent input was not updated.",
+                getattr(resolver, "__name__", repr(resolver)), type(e).__name__, e)
             return _dash.no_update, _dash.no_update
 
         if isinstance(result, list):
@@ -2428,7 +2513,8 @@ class FastDash(ChatAppMixin):
 
         return _dash.no_update, result
 
-    def _register_single_dependency(self, parent_id, parent_prop, dependent_id, resolver):
+    def _register_single_dependency(self, parent_id, parent_prop, dependent_id, resolver,
+                                    parent=None):
         """Register a single dependency callback between two inputs."""
         @self.app.callback(
             Output(dependent_id, "data"),
@@ -2437,7 +2523,7 @@ class FastDash(ChatAppMixin):
             prevent_initial_call=False,
         )
         def update_dependent(parent_value):
-            return self._apply_dependency_resolver(resolver, parent_value)
+            return self._apply_dependency_resolver(resolver, parent_value, parent)
 
     def _register_download_callback(self, component_id, prefix=""):
         """Register a clientside callback that triggers dcc.Download on button click."""
@@ -2449,7 +2535,10 @@ class FastDash(ChatAppMixin):
             """
             function(n_clicks, data) {
                 if (!n_clicks || !data) { return dash_clientside.no_update; }
-                return data;
+                // dcc.Download fires only when its data is a new object, so
+                // the stored dict returned again did nothing: one download per
+                // Run however many clicks (#468). A copy fires every click.
+                return Object.assign({}, data);
             }
             """,
             Output(download_id, "data"),
@@ -2597,6 +2686,8 @@ class FastDash(ChatAppMixin):
                 if ctx.triggered_id == submit_id or (
                     _fd["update_live"] is True and None not in args
                 ):
+                    _check_required_inputs(_fd["fn"], inputs,
+                                           _fd["inputs_with_ids"], prefix=_prefix)  # #463
                     _fd["app_initialized"] = True
 
                     if self.stream:
@@ -2616,6 +2707,9 @@ class FastDash(ChatAppMixin):
                         _fd["output_state"] = list(output_state)
                     else:
                         _fd["output_state"] = [output_state]
+                    _check_return_arity(
+                        _fd["output_state"], len(_fd["outputs_with_ids"]),
+                        getattr(_fd["fn"], "__name__", "callback"))
 
                     _fd["output_state"] = _transform_outputs(
                         _fd["output_state"], _fd["output_tags"],
@@ -2636,7 +2730,7 @@ class FastDash(ChatAppMixin):
 
             except Exception as e:
                 traceback.print_exc()
-                notification = _get_error_notification_component(str(e))
+                notification = _error_notification(e)
                 return _fd["output_state_default"] + [notification, False]
 
         # Ack callback
@@ -2660,6 +2754,24 @@ class FastDash(ChatAppMixin):
                     for mask, ack in zip(_fd["ack_mask"], list(args)[:-1])
                 ]
                 return ack_components + [[]]
+
+        _register_upload_labels(self.app, fd["inputs_with_ids"])    # #464
+
+    def _mark_streaming_outputs(self, outputs):
+        """In a ``stream=True`` app, every output takes live frames (#386).
+
+        The per-output ``stream`` flag decides which outputs get a socket.io
+        listener (``eventNames``) and a clientside apply callback on Flask. It
+        was only ever set on streaming Chat components, so a yielded frame for
+        a Text/Markdown/Graph output reached the browser and was dropped there:
+        the page showed nothing until the final value. Chat keeps its own flag,
+        since a streaming Chat also gets per-turn response slots.
+        """
+        if self.stream is not True:
+            return
+        for component in outputs:
+            if getattr(component, "tag", None) != "Chat":
+                component.stream = True
 
     def _stream_push(self, handler, outputs=None):
         """Push one yielded value (a tuple for multiple outputs) to the page."""
@@ -2724,7 +2836,11 @@ class FastDash(ChatAppMixin):
             emit(component_id, {"value": data, "append": False}, namespace="/", to=socket_id)
 
         else:
-            emit(component_id, {"value": data, "append": False}, namespace="/", to=socket_id)
+            # Send the frame in the output's own shape (a DataFrame as table
+            # records, an image as a data URI), as the ASGI path does; the raw
+            # value isn't JSON for those (#386).
+            value = json.loads(to_json_plotly(component_state_func(data)))
+            emit(component_id, {"value": value, "append": False}, namespace="/", to=socket_id)
 
         return f"Received: {data}"
 
@@ -2769,6 +2885,11 @@ class FastDash(ChatAppMixin):
             component_property=getattr(component, "component_property", None),
         )
         set_props(component.id, {component.component_property: transform(data)})
+        # The run's skeleton (.fd-loading, set by the `running` bracket) hides
+        # the output until the callback returns; a frame means there is
+        # something to show, so lift it now (#386).
+        if not func_data:
+            set_props("output-loading-wrap", {"className": ""})
 
     def add_streaming(self):
         """Add streaming functionality to the app."""
@@ -2818,6 +2939,18 @@ class FastDash(ChatAppMixin):
             }
             """
 
+        # Outputs also lift the run's skeleton (.fd-loading hides the content
+        # until the callback returns) once a frame lands (#386). Only for
+        # outputs: notifications and chat slots shouldn't reveal the pane.
+        output_update_func = update_func.replace(
+            "                return new_value;\n            }",
+            "                if (document.getElementById('output-loading-wrap')) {\n"
+            "                    dash_clientside.set_props('output-loading-wrap', {className: ''});\n"
+            "                }\n"
+            "                return new_value;\n            }",
+        )
+        assert output_update_func != update_func
+
         # Collect all output components (multi or single)
         if self.is_multi:
             all_outputs = []
@@ -2833,7 +2966,7 @@ class FastDash(ChatAppMixin):
 
             # All clientside callbacks
             self.app.clientside_callback(
-                update_func,
+                update_func if component.tag == "Chat" else output_update_func,
                 Output(component.id, component.component_property, allow_duplicate=True),
                 Input("socketio", f"data-{component.id}"),
                 State(component.id, component.component_property),
@@ -2860,6 +2993,21 @@ class FastDash(ChatAppMixin):
                 State(component_id, component_property),
                 prevent_initial_call=True,
             )
+
+
+def _reject_run_kwargs(kwargs):
+    """``run(run_kwargs=...)`` is a mistake: say so before Flask does (#433).
+
+    ``run()`` forwards unknown keywords to Dash, so this reached werkzeug's
+    ``run_simple()`` as a cryptic ``unexpected keyword argument`` and the
+    host it carried was never applied.
+    """
+    if "run_kwargs" in kwargs:
+        raise TypeError(
+            "run() takes server options directly, e.g. run(host='0.0.0.0', "
+            "port=8080); run_kwargs= is a constructor argument: "
+            "FastDash(..., run_kwargs={...})."
+        )
 
 
 def fastdash(
@@ -2900,6 +3048,8 @@ def fastdash(
     mcp_server=False,
     mcp_port=8001,
     mcp_host="127.0.0.1",
+    agent_activity="notify",
+    mcp_auth=None,
     **kwargs
 ):
     """
@@ -3023,6 +3173,8 @@ def fastdash(
             mcp_server=mcp_server,
             mcp_port=mcp_port,
             mcp_host=mcp_host,
+            agent_activity=agent_activity,
+            mcp_auth=mcp_auth,
             **kwargs
         )
 

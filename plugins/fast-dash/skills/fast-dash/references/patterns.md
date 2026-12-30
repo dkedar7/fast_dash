@@ -197,7 +197,7 @@ def stream_text(input_text: str = "hi") -> str:
 FastDash(callback_fn=stream_text, stream=True).run()
 ```
 
-Without `stream=True` a generator still works: it runs to completion and shows the last value. An MCP agent's `invoke()` always gets the last value. Use `notify(data, action="show")` to push a toast mid-run. For token-by-token chat, use `chat=True` (see the chat docs) rather than a `Chat` output.
+Without `stream=True` a generator still works: it runs to completion and shows the last value. An MCP agent's `invoke()` gets the last value; with a progress handler (an MCP `progressToken`) it also receives each yielded frame as a progress notification, and `connect(url).invoke(..., on_progress=print)` does the same from Python. Use `notify(data, action="show")` to push a toast mid-run. For token-by-token chat, use `chat=True` (see the chat docs) rather than a `Chat` output.
 
 ## 12. Drive the app from an AI agent (MCP)
 
@@ -215,7 +215,8 @@ def plot_bars(n: int = 6, color: str = "#1c7ed6") -> go.Figure:
 
 Point the agent at it: in Claude Code, `claude mcp add --transport http my-app http://localhost:8080/mcp`, or in `.mcp.json` (Claude Code, Cursor) `{"mcpServers": {"my-app": {"type": "http", "url": "http://localhost:8080/mcp"}}}`; VS Code's `.vscode/mcp.json` uses `"servers"` instead of `"mcpServers"`. The agent starts with `describe_app()` (each input's id, type, default, options, current value, and `required`), then drives with `set_input` / `set_inputs` / `invoke(inputs={...})` and reads past runs with `get_invocation`. Values the UI couldn't produce (wrong type, outside a slider's range, not an option) are rejected. A `PasswordInput` value is never sent back to the agent.
 
-- Keep it on `127.0.0.1` (the default): `/mcp` has no authentication.
+- Keep it on `127.0.0.1` (the default): `/mcp` has no authentication unless you pass `mcp_auth="token"` (or set `FASTDASH_MCP_TOKEN`), which makes it require `Authorization: Bearer <token>`.
+- From Python, `connect("http://127.0.0.1:8080/mcp")` (or `with app.mcp_test_client() as client:` in tests; closing it releases the app so the next test can build one) has a method per tool, plus `app.resources`, `app.read_resource(uri)`, `app.layout()` and `app.components()` for the native `dash://` resources. In async code use `async with aconnect(url) as app:` and `await` each call; the sync `connect()` blocks the event loop.
 - One MCP-enabled app per process; multi-function and `steps=` apps skip MCP.
 - `backend="fastapi"` (needs `pip install "fast-dash[fastapi]"`) pushes agent changes to the browser over a WebSocket instead of ~500 ms polling.
 - Deploying: `/mcp` is mounted when the app object is built, so with `server = app.server` in the module, `gunicorn app:server` serves it too.
@@ -240,7 +241,7 @@ app = DynamicDash(
 app.run(port=8052)                    # MCP at :8052/mcp
 ```
 
-The agent calls `set_form(specs=[{"name": "technical", "type": "Slider", "props": {"min": 0, "max": 10}}, ...])` (`list_component_types()` lists the legal types), then `invoke()`. Fields left alone run with their defaults; `Markdown` specs are display-only.
+The agent calls `set_form(specs=[{"name": "technical", "type": "Slider", "props": {"min": 0, "max": 10}}, ...])` (`list_component_types()` lists the legal types and each one's common props; `list_component_types(component_type="Slider")` lists every prop a type accepts), then `invoke()`. Fields left alone run with their defaults; `Markdown` specs are display-only.
 
 ## 14. Chat apps
 

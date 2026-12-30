@@ -19,7 +19,9 @@ selector:
 from __future__ import annotations
 
 import copy
+import difflib
 import inspect
+import warnings
 from typing import Any, Callable, Iterable
 
 import dash
@@ -40,8 +42,8 @@ from fast_dash.Components import (
     PasswordInput,
     Slider,
     Switch,
-    Table,
     Text,
+    _table,
     TextArea,
     Upload,
     UploadImage,
@@ -97,16 +99,126 @@ COMPONENT_REGISTRY: dict[str, Any] = {
 # (charts, tables, images, text) — not an input form. Kept deliberately
 # display-only: assistant-built input widgets would be inert (nothing reads them
 # back), so the canvas advertises only components that render output.
-CANVAS_COMPONENT_REGISTRY: dict[str, Any] = {
+class _LazyRegistry(dict):
+    """A registry whose ``_Lazy`` values are built on first read (#460)."""
+
+    def __getitem__(self, key):
+        value = super().__getitem__(key)
+        if isinstance(value, _Lazy):
+            value = value.build()
+            super().__setitem__(key, value)
+        return value
+
+    def get(self, key, default=None):
+        return self[key] if key in self else default
+
+    def values(self):
+        return [self[k] for k in self]
+
+    def items(self):
+        return [(k, self[k]) for k in self]
+
+
+class _Lazy:
+    def __init__(self, build):
+        self.build = build
+
+
+CANVAS_COMPONENT_REGISTRY: dict[str, Any] = _LazyRegistry({
     "Graph": Graph,
-    "Table": Table,
+    "Table": _Lazy(_table),
     "Image": Image,
     "Markdown": Markdown,
-}
+})
 
 
 def _humanize(name: str) -> str:
     return name.replace("_", " ").replace("-", " ").strip().title()
+
+
+# The props an agent most often needs per type, so list_component_types can
+# answer "how do I use it" without the 100-odd styling props of a Mantine
+# widget (#411). Every name must be a real prop of the widget (tested).
+COMMON_PROPS: dict[str, list[str]] = {
+    "Text": ["placeholder", "autosize", "minRows", "maxRows"],
+    "TextInput": ["placeholder"],
+    "TextArea": ["placeholder", "autosize", "minRows", "maxRows"],
+    "NumberInput": ["min", "max", "step", "placeholder", "decimalScale"],
+    "Slider": ["min", "max", "step", "marks"],
+    "Select": ["data", "placeholder", "searchable", "clearable"],
+    "MultiSelect": ["data", "placeholder", "searchable", "clearable", "maxValues"],
+    "Switch": ["onLabel", "offLabel"],
+    "DateInput": ["minDate", "maxDate", "valueFormat", "placeholder"],
+    "DateTimeInput": ["minDate", "maxDate", "valueFormat", "placeholder"],
+    "DateRange": ["minDate", "maxDate", "valueFormat", "placeholder"],
+    "ColorInput": ["format", "swatches"],
+    "PasswordInput": ["placeholder"],
+    "Markdown": ["children"],
+    "Upload": ["accept", "max_size", "multiple"],
+    "UploadImage": ["accept", "max_size", "multiple"],
+}
+
+# The props whose values set_input / invoke check a value against: a
+# dropdown's options, a number's bounds.
+ENFORCED_PROPS = ("data", "min", "max")
+
+
+def _allowed_props(factory: Any) -> list[str]:
+    """Every prop name a spec may set on ``factory``'s widget, sorted.
+
+    ``id`` is left out: Fast Dash assigns it. A widget that takes ``data-*`` /
+    ``aria-*`` attributes lists them in that wildcard form.
+    """
+    return sorted(set(getattr(factory, "_prop_names", ())) - {"id"})
+
+
+def component_type_info(type_: str, registry: dict | None = None) -> dict:
+    """How to use one spec ``type``: its props, for ``list_component_types`` (#411).
+
+    Raises ``ValueError`` (with the legal types) for an unknown type.
+    """
+    if registry is None:
+        registry = COMPONENT_REGISTRY
+    if type_ not in registry:
+        raise ValueError(f"Unknown component type {type_!r}. Allowed: {sorted(registry)}")
+    factory = registry[type_]
+    allowed = _allowed_props(factory)
+    return {
+        "type": type_,
+        "value_prop": getattr(factory, "component_property", None),
+        "common_props": [p for p in COMMON_PROPS.get(type_, []) if p in allowed],
+        "enforced_props": [p for p in ENFORCED_PROPS if p in allowed],
+        "allowed_props": allowed,
+    }
+
+
+def _check_props(props: dict, factory: Any, type_: str, name: str) -> None:
+    """Reject prop names the widget doesn't have (#405).
+
+    Dash silently drops an attribute that isn't one of the component's props,
+    so a typo (``minimum`` for ``min``) built a widget without that setting
+    while ``set_form`` said ok and ``describe_app`` echoed the typo back as a
+    real prop. ``id`` is reserved: Fast Dash assigns it.
+    """
+    allowed = _allowed_props(factory)
+    wildcards = tuple(getattr(factory, "_valid_wildcard_attributes", ()) or ())
+    unknown = [k for k in props
+               if not isinstance(k, str)
+               or (k not in allowed and not (wildcards and k.startswith(wildcards)))]
+    if not unknown:
+        return
+    hints = []
+    for k in unknown:
+        close = difflib.get_close_matches(str(k), allowed, n=1)
+        if k == "id":
+            hints.append("'id' is set by Fast Dash; use the spec's 'name'")
+        elif close:
+            hints.append(f"{k!r}: did you mean {close[0]!r}?")
+    raise ValueError(
+        f"Unknown prop(s) {unknown} for type {type_!r} on field {name!r}"
+        + (f" ({'; '.join(hints)})" if hints else "")
+        + f". Allowed: {allowed}"
+    )
 
 
 def _spec_to_component(spec: dict, registry: dict | None = None) -> Any:
@@ -134,7 +246,14 @@ def _spec_to_component(spec: dict, registry: dict | None = None) -> Any:
         )
 
     factory = registry[type_]
-    props = dict(spec.get("props") or {})
+    raw_props = spec.get("props") or {}
+    if not isinstance(raw_props, dict):
+        raise TypeError(
+            f"'props' for field {name!r} must be an object of prop names to "
+            f"values, got {type(raw_props).__name__}"
+        )
+    props = dict(raw_props)
+    _check_props(props, factory, type_, name)
     # Pass props through Fastify.__call__ → deep-copies the component and
     # setattrs each kwarg, which Dash picks up as a prop override.
     comp = factory(**props) if props else copy.deepcopy(factory)
@@ -163,7 +282,8 @@ def render_spec(specs: Iterable[dict], container_id: str = "dyn-form",
             "type": "Slider",       # required, key in COMPONENT_REGISTRY
             "label": "Optional",    # falls back to title-cased name
             "value": 0.5,           # optional initial value
-            "props": {"min": 0, "max": 1, "step": 0.05},  # forwarded to inner Dash component
+            "props": {"min": 0, "max": 1, "step": 0.05},  # forwarded to inner Dash component;
+                                    # a name it doesn't have raises ValueError
             "span": 6              # grid width out of 12 (grid mode only)
         }
 
@@ -227,6 +347,8 @@ class DynamicDash:
         mcp_server: bool = False,
         mcp_port: int = 8001,
         mcp_host: str = "127.0.0.1",
+        agent_activity: str | None = "notify",
+        mcp_auth=None,
         **dash_kwargs,
     ):
         if parent_control is not None and spec_resolver is None:
@@ -251,11 +373,20 @@ class DynamicDash:
         self.mcp_server_enabled = bool(mcp_server)
         self.mcp_port = mcp_port
         self.mcp_host = mcp_host
+        from fast_dash.mcp import check_agent_activity, check_mcp_auth
+        self.agent_activity = check_agent_activity(agent_activity)
+        # Bearer-token / custom auth on /mcp; see FastDash(mcp_auth=) (#427).
+        _auth = check_mcp_auth(mcp_auth)
+        self._mcp_auth = _auth if self.mcp_server_enabled else None
+        if not self.mcp_server_enabled and mcp_auth not in (None, False):
+            warnings.warn("mcp_auth has no effect without mcp_server=True.",
+                          stacklevel=2)
         self._mcp_thread = None
         self._mcp_state = None
         if self.mcp_server_enabled:
             from fast_dash.mcp import MCPState
             self._mcp_state = MCPState()
+            self._mcp_state.notify_activity = self.agent_activity == "notify"  # #377
             # The form on screen at startup is the contract an agent connects to.
             # Without this, an app-authored form (initial_specs / placeholder) had
             # no MCP contract at all: no ids to check, no bounds to enforce, no
@@ -284,6 +415,13 @@ class DynamicDash:
         # leaking it to dash.Dash() where it raises an opaque TypeError.
         self._port = dash_kwargs.pop("port", None)
 
+        # Record the backend as FastDash does, so run() and the MCP mount take
+        # the ASGI paths on FastAPI/Quart (#469). Naming "flask" is the default.
+        backend = dash_kwargs.get("backend")
+        if isinstance(backend, str) and backend.lower() == "flask":
+            backend = None
+        self._backend = backend
+
         _warn_on_react_mismatch()
         self.app = dash.Dash(
             __name__,
@@ -292,6 +430,8 @@ class DynamicDash:
             **dash_kwargs,
         )
         self.app.title = title
+        # The WSGI/ASGI app object to hand gunicorn or uvicorn, as on FastDash.
+        self.server = self.app.server
         self.app.layout = self._build_layout()
         self._register_callbacks()
 
@@ -390,14 +530,18 @@ class DynamicDash:
                 dcc.Interval(id="_mcp_poll", interval=500, n_intervals=0)
             )
 
-        return dmc.MantineProvider(
-            dmc.AppShell(
-                shell_children,
-                header={"height": 56},
-                navbar={"width": 340, "breakpoint": "sm"},
-                padding="md",
-            )
+        shell = dmc.AppShell(
+            shell_children,
+            header={"height": 56},
+            navbar={"width": 340, "breakpoint": "sm"},
+            padding="md",
         )
+        if self.mcp_server_enabled and self.agent_activity == "notify":
+            # Where agent-activity notices show (#377).
+            return dmc.MantineProvider(
+                [dmc.NotificationContainer(id="notification-container"), shell]
+            )
+        return dmc.MantineProvider(shell)
 
     def _sync_form_contract(self, specs, parent_value=None):
         """Point the MCP contract at the form the parent cascade just rendered.
@@ -416,6 +560,18 @@ class DynamicDash:
 
     def _register_callbacks(self):
         app = self.app
+
+        # Label an Upload field with the file it holds (#464). Only Upload
+        # fields carry prop "contents" in the form's id pool.
+        from fast_dash.utils import _UPLOAD_LABEL_JS
+
+        upload_id = {"role": "dyn-input", "name": dash.MATCH, "prop": "contents"}
+        app.clientside_callback(
+            _UPLOAD_LABEL_JS,
+            Output(upload_id, "children"),
+            Input(upload_id, "filename"),
+            State(upload_id, "contents"),
+        )
 
         # ----- (i) parent control → form (form-driven) -----------------------
         if self.parent_control is not None and self.spec_resolver is not None:
@@ -436,7 +592,12 @@ class DynamicDash:
                     return no_update
                 try:
                     children = render_spec(specs).children
-                except Exception:
+                except Exception as e:
+                    # Keep the current form, but say why: a misspelled prop
+                    # (#405) or type would otherwise just leave it unchanged.
+                    warnings.warn(f"fast_dash: spec_resolver returned a form that "
+                                  f"can't be built, so the form wasn't changed: {e}",
+                                  stacklevel=1)
                     return no_update
                 self._sync_form_contract(specs, parent_value)
                 return children
@@ -461,6 +622,19 @@ class DynamicDash:
                     return render_spec(specs).children
                 except Exception:
                     return no_update
+
+            if state.notify_activity:
+                from fast_dash.mcp import agent_notifications
+
+                @app.callback(
+                    Output("notification-container", "sendNotifications",
+                           allow_duplicate=True),
+                    Input("_mcp_poll", "n_intervals"),
+                    prevent_initial_call=True,
+                )
+                def drain_agent_notices(_n):                    # #377
+                    notes = state.pop_pending_notices()
+                    return agent_notifications(notes) if notes else no_update
 
             # Output drain: invoke() pushes results into pending_outputs;
             # this drain fans them into the actual output components.
@@ -567,15 +741,16 @@ class DynamicDash:
                     result.append(no_update)
                 return result[:n_out]
 
-    def mcp_test_client(self):
+    def mcp_test_client(self, headers=None):
         """A synchronous client for this app's MCP tools, for tests (#325).
 
         Calls go through the real ``/mcp`` route in-process: no server, port
-        or ``asyncio``. See ``fast_dash.mcp.MCPTestClient``.
+        or ``asyncio``. ``headers=`` adds or overrides request headers (#427).
+        See ``fast_dash.mcp.MCPTestClient``.
         """
         from fast_dash.mcp import MCPTestClient
 
-        return MCPTestClient(self)
+        return MCPTestClient(self, headers=headers)
 
     def run(self, debug: bool = False, port: int = None, **kwargs):
         """Convenience wrapper around the Dash dev server.
@@ -585,6 +760,11 @@ class DynamicDash:
         as :class:`FastDash`. An explicit ``run(port=...)`` wins over a
         ``DynamicDash(..., port=...)`` constructor value.
         """
+        if "run_kwargs" in kwargs:          # #433: say so before Flask does
+            raise TypeError(
+                "run() takes server options directly, e.g. run(host='0.0.0.0', "
+                "port=8080); run_kwargs= is not a DynamicDash argument."
+            )
         if port is None:
             port = self._port if self._port is not None else 8050
         if self.mcp_server_enabled:
@@ -592,4 +772,11 @@ class DynamicDash:
 
             # The bind host is only known here, so warn here (#149).
             warn_if_exposed(kwargs)
+        if self._backend:
+            # Dash's ASGI run() guesses the user's module from the call stack
+            # and finds this file instead (#469, as #99 was for FastDash).
+            from fast_dash.utils import _serve_asgi
+
+            _serve_asgi(self.server, kwargs, port)
+            return
         self.app.run(debug=debug, port=port, **kwargs)

@@ -1,3 +1,8 @@
+---
+title: Build a chat app in Python
+description: Turn a Python function that yields text into a streaming chatbot with history and settings, using any model provider. Works with LangGraph agents too.
+---
+
 # Chat apps
 
 Pass `chat=True` and your callback becomes a **streaming chat app** — a composer

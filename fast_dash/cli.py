@@ -121,23 +121,109 @@ def doctor_stream(url, as_json=False, timeout=30.0):
     return 0 if ok else 1
 
 
-def doctor_mcp(url, as_json=False, timeout=30.0):
+def _parse_invoke_inputs(pairs):
+    """``["n=7", "label=hi"]`` as ``{"n": 7, "label": "hi"}``: JSON if it parses, else text."""
+    import json
+
+    inputs = {}
+    for pair in pairs or []:
+        name, sep, raw = pair.partition("=")
+        if not sep or not name:
+            raise ValueError(f"--invoke-input takes NAME=VALUE, got {pair!r}")
+        try:
+            inputs[name] = json.loads(raw)
+        except ValueError:
+            inputs[name] = raw
+    return inputs
+
+
+def doctor_mcp(url, as_json=False, timeout=30.0, invoke=False, invoke_inputs=None,
+               config=None, write=False, config_path=None, force=False, wait=None,
+               app=None, headers=None):
     """Smoke-test the MCP surface of the app running at ``url`` (#341).
 
     Exits 0 when an MCP client can initialize, list the Fast Dash tools and
     read a well-formed ``describe_app`` contract; 1 otherwise, so it works as
-    a container HEALTHCHECK or a CI step.
+    a container HEALTHCHECK or a CI step. ``invoke=True`` also runs the app
+    once through ``invoke`` and requires it to succeed (#357). ``config``
+    (``claude``, ``cursor``, ``vscode`` or ``all``) prints the client config
+    for ``url`` after a healthy check (#383); ``write=True`` merges it into
+    the client's config file instead, and exits 1 if that was refused (#389).
+    ``wait`` (seconds) polls until an app that is still starting comes up,
+    so the check works as a startup gate (#392). ``app`` (an
+    ``AppProcess``, from ``--app``) ends the wait early if the app exits and
+    adds its details to the report (#395). ``headers`` go with every request,
+    for an /mcp that needs credentials: the app's own ``mcp_auth`` (#427)
+    or an authenticating proxy (#402).
     """
     import json
+    import sys
 
-    from fast_dash.mcp_check import check_mcp, print_report
+    from fast_dash.mcp_check import check_mcp, print_report, wait_banner
 
-    ok, report = check_mcp(url, timeout=timeout)
+    if wait and not as_json:
+        print(wait_banner(url, wait))
+        sys.stdout.flush()                      # visible in logs while polling
+    ok, report = check_mcp(url, timeout=timeout, invoke=invoke,
+                           invoke_inputs=invoke_inputs, config=config,
+                           write=write, config_path=config_path, force=force,
+                           wait=wait, give_up=app.died if app else None,
+                           headers=headers)
+    if app is not None:
+        report["app"] = app.info()
     if as_json:
         print(json.dumps(report, indent=2, default=str))
     else:
-        print_report(ok, report)
-    return 0 if ok else 1
+        print_report(ok, report, header=not wait)
+    return 0 if ok and "write_error" not in report else 1
+
+
+APP_WAIT = 60.0          # --app waits this long for the app to boot unless --wait says
+
+
+def _parse_headers(raw_headers, bearer_env=None):
+    """``{name: value}`` from ``--header "Name: value"`` and ``--bearer-env VAR``.
+
+    Raises ``ValueError`` naming the bad flag, never echoing a value.
+    """
+    headers = {}
+    for raw in raw_headers or []:
+        name, sep, value = raw.partition(":")
+        name, value = name.strip(), value.strip()
+        # Never echo the raw value: it is usually a credential.
+        if not sep:
+            raise ValueError('--header takes "Name: value" (no ":" found)')
+        if not name or any(c.isspace() for c in name):
+            raise ValueError('--header needs a header name, without spaces, before ":"')
+        headers[name] = value
+    if bearer_env:
+        token = os.environ.get(bearer_env, "")
+        if not token.strip():
+            raise ValueError(f"--bearer-env: ${bearer_env} is not set or empty")
+        headers["Authorization"] = f"Bearer {token.strip()}"
+    return headers
+
+
+def doctor_app(target, wait=None, as_json=False, **kwargs):
+    """Boot ``target`` as a child process, run the ``--mcp`` check, stop it (#395).
+
+    ``target`` is ``app.py``, ``app.py:app`` or ``mypkg.server:app``. The app
+    serves on a free loopback port; the check waits for it (``wait``, default
+    60s), fails at once with the app's exit code and output if it dies, and
+    the app is stopped however the check ends.
+    """
+    from fast_dash.doctor_app import AppProcess
+
+    proc = AppProcess(target)
+    if not as_json:
+        print(f"Starting {target} on port {proc.port} ...")
+    try:
+        with proc:
+            return doctor_mcp(proc.url, as_json=as_json, wait=wait or APP_WAIT,
+                              app=proc, **kwargs)
+    except KeyboardInterrupt:
+        print("Interrupted; the app was stopped.", file=sys.stderr)
+        return 130
 
 
 def main():
@@ -186,26 +272,118 @@ def main():
              "arrive while it runs. Runs the app's function once.",
     )
     doctor_parser.add_argument(
+        "--app",
+        metavar="TARGET",
+        help="Start the app yourself, check its MCP surface as --mcp does, "
+             "then stop it. TARGET is app.py (a script that calls .run()), "
+             "app.py:app or mypkg.server:app. Runs on a free local port.",
+    )
+    doctor_parser.add_argument(
         "--json", action="store_true",
-        help="With --mcp or --stream: print the full report as JSON",
+        help="With --mcp, --app or --stream: print the full report as JSON",
+    )
+    doctor_parser.add_argument(
+        "--header", action="append", metavar='"NAME: VALUE"', default=[],
+        help="With --mcp or --app: send this header with every request, e.g. "
+             "for a proxy or mcp_auth that guards /mcp (repeatable)",
+    )
+    doctor_parser.add_argument(
+        "--bearer-env", metavar="VAR", default=None,
+        help="With --mcp or --app: send Authorization: Bearer <$VAR>, so the "
+             "token stays out of the command line and logs",
     )
     doctor_parser.add_argument(
         "--timeout", type=float, default=30.0,
-        help="With --mcp or --stream: seconds to wait for the whole check (default: 30)",
+        help="With --mcp or --stream: seconds to wait for the whole check (default: 30); "
+             "with --wait, for each attempt",
+    )
+    doctor_parser.add_argument(
+        "--wait", type=float, nargs="?", const=30.0, default=None, metavar="SECONDS",
+        help="With --mcp: if the app isn't up yet, keep retrying for up to "
+             "SECONDS (default: 30) instead of failing at once",
+    )
+    doctor_parser.add_argument(
+        "--invoke", action="store_true",
+        help="With --mcp: also run the app once through the invoke tool, with "
+             "its current values, and fail if that fails. Runs the real callback.",
+    )
+    doctor_parser.add_argument(
+        "--invoke-input", action="append", metavar="NAME=VALUE", default=[],
+        help="With --mcp: an input value for the --invoke run (implies "
+             "--invoke; repeatable; VALUE is JSON if it parses, else text)",
+    )
+    doctor_parser.add_argument(
+        "--config", choices=("claude", "cursor", "vscode", "all"), default=None,
+        help="With --mcp: after a healthy check, print the paste-ready MCP "
+             "client config for the URL (all = every client)",
+    )
+    doctor_parser.add_argument(
+        "--write", action="store_true",
+        help="With --config CLIENT: merge the server into that client's config "
+             "file (.mcp.json, .cursor/mcp.json or .vscode/mcp.json), keeping "
+             "the servers already there",
+    )
+    doctor_parser.add_argument(
+        "--config-path", metavar="PATH", default=None,
+        help="With --write: the config file to merge into instead",
+    )
+    doctor_parser.add_argument(
+        "--force", action="store_true",
+        help="With --write: replace an existing server of the same name",
     )
 
     # Parse arguments
     args = parser.parse_args()
 
     if args.command == "doctor":
-        if args.mcp and args.stream:
-            parser.error("pass --mcp or --stream, not both")
-        if args.mcp:
-            return doctor_mcp(args.mcp, as_json=args.json, timeout=args.timeout)
+        if args.stream and (args.mcp or args.app):
+            parser.error("--stream checks streaming on its own; don't combine it with --mcp or --app")
+        if args.mcp and args.app:
+            parser.error("--mcp checks a running app and --app starts one; use one")
+        checks_mcp = bool(args.mcp or args.app)
+        if (args.invoke or args.invoke_input) and not checks_mcp:
+            parser.error("--invoke needs --mcp or --app")
+        if args.config and not checks_mcp:
+            parser.error("--config needs --mcp or --app")
+        if args.wait is not None and not checks_mcp:
+            parser.error("--wait needs --mcp or --app")
+        if (args.header or args.bearer_env) and not checks_mcp:
+            parser.error("--header and --bearer-env need --mcp or --app")
+        if args.app and args.config:
+            parser.error("--config needs --mcp: with --app the URL is a temporary "
+                         "port that is gone once the check ends. Check with --app, "
+                         "then register the app with --mcp at its real address.")
+        if args.wait is not None and not args.wait > 0:
+            parser.error("--wait takes a positive number of seconds")
+        if args.write and not args.config:
+            parser.error("--write needs --config CLIENT")
+        if args.write and args.config == "all":
+            parser.error("--write takes one client: --config claude, cursor or vscode")
+        if (args.config_path or args.force) and not args.write:
+            parser.error("--config-path and --force need --write")
+        if checks_mcp:
+            try:
+                invoke_inputs = _parse_invoke_inputs(args.invoke_input)
+                headers = _parse_headers(args.header, args.bearer_env)
+            except ValueError as e:
+                parser.error(str(e))
+            options = dict(as_json=args.json, timeout=args.timeout, headers=headers or None,
+                           invoke=args.invoke or bool(invoke_inputs),
+                           invoke_inputs=invoke_inputs, config=args.config,
+                           write=args.write, config_path=args.config_path,
+                           force=args.force, wait=args.wait)
+            if args.app:
+                from fast_dash.doctor_app import parse_target
+                try:
+                    parse_target(args.app)
+                except ValueError as e:
+                    parser.error(str(e))
+                return doctor_app(args.app, **options)
+            return doctor_mcp(args.mcp, **options)
         if args.stream:
             return doctor_stream(args.stream, as_json=args.json, timeout=args.timeout)
         if args.json:
-            parser.error("--json needs --mcp or --stream")
+            parser.error("--json needs --mcp, --app or --stream")
         return doctor()
 
     while args.command == "create" and args.port is None:

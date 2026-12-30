@@ -82,6 +82,21 @@ def test_no_update_while_running_fails_and_names_the_fix(serve, monkeypatch, cap
     assert "backend='fastapi'" in out
 
 
+def test_a_run_that_fails_reports_the_apps_own_error(serve, monkeypatch, capsys):
+    def needs(n: int) -> str:
+        yield str(n)
+
+    def broken(n: int = 1) -> str:
+        yield str(n)
+        raise ValueError("no such city")
+
+    for fn, said in ((needs, "N is required."), (broken, "No such city")):
+        url = serve(FastDash(callback_fn=fn, stream=True))
+        code, out = _doctor(monkeypatch, capsys, "--stream", url, "--timeout", "30")
+        assert code == 1 and "the Run itself failed" in out and said in out, out
+        assert "gunicorn" not in out
+
+
 def test_app_without_stream_names_the_cause(serve, monkeypatch, capsys):
     url = serve(FastDash(callback_fn=plain))
     code, out = _doctor(monkeypatch, capsys, "--stream", url, "--timeout", "10")

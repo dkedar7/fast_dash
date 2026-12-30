@@ -50,8 +50,13 @@ Limitations
 * **Single app per process.** Tool registration uses Dash's global
   ``mcp_enabled`` registry keyed by tool name, so two MCP-enabled fast_dash
   apps in one process would collide.
-* **No auth on the MCP route.** It shares the web app's host/port; bind to
-  loopback in development.
+* **No auth on the MCP route by default.** It shares the web app's host/port;
+  bind to loopback in development. ``run()`` warns when it binds a non-loopback
+  host, and the route itself warns, once, the first time a request reaches it
+  from a non-loopback address, which also covers ``gunicorn``/``uvicorn
+  app:server`` deploys that never call ``run()`` (#363). ``mcp_auth=`` (or the
+  ``FASTDASH_MCP_TOKEN`` env var) makes the route require a bearer token, which
+  also silences both warnings (#427).
 * Multi-function and steps modes skip the MCP surface.
 """
 
@@ -63,10 +68,13 @@ import collections
 import contextvars
 import datetime
 import functools
+import hmac
 import inspect
+import ipaddress
 import json
 import os
 import time
+import uuid
 import warnings
 import weakref
 from typing import Any
@@ -77,11 +85,139 @@ _active_mcp_thread = None
 # Weakref to the app that owns this process's MCP tool registry. Dash keys that
 # registry by tool name process-globally, so only one fast_dash app can own it;
 # a second mount raises rather than silently repointing both endpoints (#171).
-# A weakref means a garbage-collected app releases the slot on its own.
+# The registry's tool closures keep the owner alive, so garbage collection never
+# frees the slot: an app gives it up only through ``_release_mcp`` (run when its
+# last ``mcp_test_client()`` closes, #457). The weakref just avoids pinning the
+# app once the slot is released.
 _mcp_owner = None
 
 # Addresses that keep the (unauthenticated) /mcp route on this machine.
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+
+# The env var ``mcp_auth=None`` reads its bearer token from (#427). Keeping the
+# token in the environment keeps it out of source and logs.
+MCP_TOKEN_ENV = "FASTDASH_MCP_TOKEN"
+
+
+def check_mcp_auth(value):
+    """Validate the ``mcp_auth=`` argument and return its normal form (#427).
+
+    * ``None`` -- the token in ``$FASTDASH_MCP_TOKEN`` if that is set, else no
+      auth (today's behavior).
+    * ``False`` -- no auth, even if ``$FASTDASH_MCP_TOKEN`` is set.
+    * a string, or a list of strings -- the bearer token(s) to accept.
+    * a callable ``check(request) -> bool`` -- a custom check. It gets the
+      backend's request object (Flask's ``request``, or a Starlette ``Request``
+      on ``backend="fastapi"``); an exception counts as a refusal.
+
+    Returns ``None`` (no auth), a tuple of tokens, or the callable.
+    """
+    if value is False:
+        return None
+    if value is None:
+        token = os.getenv(MCP_TOKEN_ENV, "").strip()
+        return (token,) if token else None
+    if callable(value):
+        return value
+    if isinstance(value, str):
+        tokens = (value,)
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        tokens = tuple(value)
+    else:
+        raise ValueError(
+            "mcp_auth must be a bearer token string, a list of tokens, a "
+            "callable check(request) -> bool, None (read $%s) or False (no "
+            "auth), got %r." % (MCP_TOKEN_ENV, type(value).__name__)
+        )
+    if not tokens or any(not isinstance(t, str) or not t.strip() for t in tokens):
+        raise ValueError(
+            "mcp_auth tokens must be non-empty strings; an empty token would "
+            "let a request with an empty 'Authorization: Bearer' header in."
+        )
+    return tuple(t.strip() for t in tokens)
+
+
+def _bearer_ok(header, tokens) -> bool:
+    """True when ``header`` is ``Bearer <one of tokens>``. Constant-time."""
+    scheme, _, cred = (header or "").strip().partition(" ")
+    cred = cred.strip()
+    if scheme.lower() != "bearer" or not cred:
+        return False
+    given = cred.encode("utf-8")
+    ok = False
+    for token in tokens:
+        # Compare against every token so timing doesn't reveal which matched.
+        ok |= hmac.compare_digest(given, token.encode("utf-8"))
+    return ok
+
+
+def _auth_allows(auth, request, header) -> bool:
+    """Whether a request to /mcp passes ``auth`` (from check_mcp_auth)."""
+    if auth is None:
+        return True
+    if callable(auth):
+        try:
+            return bool(auth(request))
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            warnings.warn(
+                "mcp_auth check raised %s: %s; the request was refused."
+                % (type(exc).__name__, exc),
+                stacklevel=2,
+            )
+            return False
+    return _bearer_ok(header, auth)
+
+
+def _unauthorized_body(auth) -> bytes:
+    """The JSON-RPC error a refused /mcp request gets, with its 401."""
+    message = (
+        "Unauthorized: this /mcp endpoint needs an 'Authorization: Bearer "
+        "<token>' header with the app's mcp_auth token."
+        if not callable(auth) else
+        "Unauthorized: this /mcp endpoint's mcp_auth check refused the request."
+    )
+    return json.dumps({
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {"code": -32001, "message": message},
+    }).encode("utf-8")
+
+
+_WWW_AUTHENTICATE = 'Bearer realm="mcp"'
+
+
+def _install_flask_mcp_auth(fd, mcp_path) -> None:
+    """Refuse an unauthenticated /mcp request with 401 before Dash sees it (#427).
+
+    Registered before every other /mcp hook, so no tool -- and no progress
+    stream -- runs for a request that fails the check. No-op without auth.
+    """
+    auth = getattr(fd, "_mcp_auth", None)
+    if auth is None:
+        return
+    server = getattr(fd.app, "server", None)
+    if server is None or not hasattr(server, "before_request"):
+        raise RuntimeError(
+            "mcp_auth is set but this server has no request hook to enforce it "
+            "on; refusing to serve /mcp unauthenticated."
+        )
+    url = (fd.app.config.routes_pathname_prefix + mcp_path.strip("/")).rstrip("/")
+    body = _unauthorized_body(auth)
+
+    def require_auth():
+        from flask import Response, request
+
+        if request.method == "OPTIONS" or request.path.rstrip("/") != url:
+            return None
+        if _auth_allows(auth, request, request.headers.get("Authorization")):
+            return None
+        return Response(body, status=401, mimetype="application/json",
+                        headers={"WWW-Authenticate": _WWW_AUTHENTICATE})
+
+    # Flask runs before_request hooks in order and stops at the first response,
+    # so this must be the first /mcp hook. Put it at the front to be sure.
+    funcs = server.before_request_funcs.setdefault(None, [])
+    funcs.insert(0, require_auth)
 
 
 def effective_bind_host(run_kwargs: dict | None) -> str:
@@ -107,6 +243,11 @@ def warn_if_exposed(run_kwargs: dict | None, *, stacklevel: int = 3) -> None:
     host = effective_bind_host(run_kwargs)
     if host in LOOPBACK_HOSTS:
         return
+    owner = _mcp_owner() if _mcp_owner is not None else None
+    if owner is not None and getattr(owner, "_mcp_auth", None) is not None:
+        return                    # the route checks credentials (#427)
+    if owner is not None:
+        owner._mcp_exposure_warned = True    # one warning per app, not two (#363)
     warnings.warn(
         f"mcp_server=True with host={host!r} serves the /mcp endpoint on a "
         "non-loopback address. That endpoint has no authentication: anyone who "
@@ -114,6 +255,373 @@ def warn_if_exposed(run_kwargs: dict | None, *, stacklevel: int = 3) -> None:
         "Bind to 127.0.0.1 unless you have put an authenticating proxy in front.",
         stacklevel=stacklevel,
     )
+
+
+def _is_loopback(addr) -> bool:
+    """True for a loopback client address; also for one that isn't an IP.
+
+    A test client reports a name like ``"testclient"``; treating what can't be
+    parsed as local keeps the warning for real off-box clients.
+    """
+    try:
+        ip = ipaddress.ip_address(str(addr).strip("[]"))
+    except ValueError:
+        return True
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return (mapped or ip).is_loopback
+
+
+def _warn_on_remote_client() -> None:
+    """Warn once when the unauthenticated /mcp is reached from off-box (#363).
+
+    ``run()`` checks the bind host, but ``gunicorn app:server`` and ``uvicorn
+    app:server`` never call ``run()``, and fast_dash never sees their
+    ``--bind``/``--host``. The client address of a request to /mcp is what
+    every serving path has, so the route checks that itself. Never raises.
+    """
+    try:
+        fd = _mcp_owner() if _mcp_owner is not None else None
+        if fd is None or getattr(fd, "_mcp_exposure_warned", False):
+            return
+        if getattr(fd, "_mcp_auth", None) is not None:
+            return                # the route checks credentials (#427)
+        addr = fd.app.backend.request_adapter().remote_addr
+        if not addr or _is_loopback(addr):
+            return
+        fd._mcp_exposure_warned = True
+    except Exception:  # noqa: BLE001 - a warning must never break a request
+        return
+    warnings.warn(
+        f"mcp_server=True: the /mcp endpoint just took a request from {addr}, "
+        "a non-loopback address. That endpoint has no authentication: anyone "
+        "who can reach this server can read your app's state and invoke your "
+        "callback. If that isn't intended, bind the server to 127.0.0.1 "
+        "(gunicorn --bind / uvicorn --host) or put an authenticating proxy in "
+        "front. This warning is shown once.",
+        stacklevel=2,
+    )
+
+
+def _patch_remote_client_warning() -> None:
+    """Run _warn_on_remote_client before Dash handles each /mcp message.
+
+    Best-effort and idempotent, like _patch_tool_images.
+    """
+    try:
+        from dash.mcp import _server
+    except Exception:  # noqa: BLE001
+        return
+    stock = getattr(_server, "_process_mcp_message", None)
+    if stock is None or getattr(stock, "_fastdash_exposure_patched", False):
+        return
+
+    @functools.wraps(stock)
+    def process(data, *args, **kwargs):
+        _warn_on_remote_client()
+        return stock(data, *args, **kwargs)
+
+    process._fastdash_exposure_patched = True
+    _server._process_mcp_message = process
+
+
+# Set while an ``invoke`` runs on behalf of a caller that asked for progress
+# (#371): a function taking one frame's text. ``invoke`` reads it in the worker
+# thread the progress stream runs the tool on.
+_PROGRESS = contextvars.ContextVar("fastdash_mcp_progress", default=None)
+
+# A progress message is a frame's text, cut to its last this-many characters: a
+# growing stream's newest part is at the end.
+PROGRESS_MESSAGE_MAX_CHARS = 2000
+
+
+def _progress_message(fd, frame, secrets):
+    """One yielded frame as the text of a progress notification."""
+    from fast_dash.utils import _summarize_for_history
+
+    split = isinstance(frame, tuple) or (_is_dynamic(fd) and isinstance(frame, list))
+    if split:
+        ids = [d["id"] for d in _enumerate_outputs(fd)]
+        text = json.dumps({i: _summarize_for_history(v) for i, v in zip(ids, frame)},
+                          default=str)
+    elif isinstance(frame, str):
+        text = frame
+    else:
+        text = json.dumps(_summarize_for_history(frame), default=str)
+    text = _scrub_secrets(text, secrets)
+    if not isinstance(text, str):
+        text = json.dumps(text, default=str)
+    n = PROGRESS_MESSAGE_MAX_CHARS
+    return text if len(text) <= n else "..." + text[-(n - 3):]
+
+
+def _progress_token(data):
+    """The progressToken of an ``invoke`` call that asked for progress, else None."""
+    if not isinstance(data, dict) or data.get("method") != "tools/call":
+        return None
+    params = data.get("params") or {}
+    if not isinstance(params, dict) or params.get("name") != "invoke":
+        return None
+    token = (params.get("_meta") or {}).get("progressToken")
+    if isinstance(token, bool) or not isinstance(token, (str, int)):
+        return None
+    return token
+
+
+_STREAM_DONE = object()
+
+
+# --- Cancelling an in-flight invoke (#420) -------------------------------- #
+# Set while an ``invoke`` runs: a threading.Event the run checks at each yield.
+# It is set by the client's ``notifications/cancelled`` or by the progress
+# stream noticing the client went away.
+_CANCEL = contextvars.ContextVar("fastdash_mcp_cancel", default=None)
+# JSON-RPC request id -> the Events of the runs started under it. Dash keeps
+# one MCP session for every client, so the id is all a cancel can name.
+_INFLIGHT: dict = {}
+_INFLIGHT_LOCK = __import__("threading").Lock()
+_CANCELLED = object()
+
+
+def _invoke_request_id(data):
+    """The JSON-RPC id of a ``tools/call`` for ``invoke``, else None."""
+    if not isinstance(data, dict) or data.get("method") != "tools/call":
+        return None
+    params = data.get("params") or {}
+    if not isinstance(params, dict) or params.get("name") != "invoke":
+        return None
+    rid = data.get("id")
+    if isinstance(rid, bool) or not isinstance(rid, (str, int)):
+        return None
+    return rid
+
+
+def _register_run(rid):
+    import threading
+
+    event = threading.Event()
+    with _INFLIGHT_LOCK:
+        _INFLIGHT.setdefault(rid, []).append(event)
+    return event
+
+
+def _unregister_run(rid, event):
+    with _INFLIGHT_LOCK:
+        events = _INFLIGHT.get(rid) or []
+        if event in events:
+            events.remove(event)
+        if not events:
+            _INFLIGHT.pop(rid, None)
+
+
+def _handle_cancel_notification(data):
+    """Flag the run a ``notifications/cancelled`` names. True if it was one.
+
+    Two runs in flight under the same id (two agents counting from 1) can't
+    be told apart, so neither is stopped: cancelling the wrong agent's run
+    would be worse than finishing both.
+    """
+    if not isinstance(data, dict) or data.get("method") != "notifications/cancelled":
+        return False
+    rid = (data.get("params") or {}).get("requestId")
+    if isinstance(rid, bool) or not isinstance(rid, (str, int)):
+        return True
+    with _INFLIGHT_LOCK:
+        events = list(_INFLIGHT.get(rid) or [])
+    if len(events) == 1:
+        events[0].set()
+    return True
+
+
+def _drain_cancellable(gen, push, cancel):
+    """``_drain_generator`` that stops at a yield once ``cancel`` is set."""
+    last = None
+    if cancel.is_set():
+        gen.close()
+        return _CANCELLED
+    for last in gen:
+        if push is not None:
+            push(last)
+        if cancel.is_set():
+            gen.close()           # runs the callback's finally / with blocks
+            return _CANCELLED
+    return last
+
+
+def _start_progress_run(data, token):
+    """Run the ``invoke`` call in a worker thread; return the event queue.
+
+    The queue gets one ``notifications/progress`` message per yielded frame,
+    then ``(_STREAM_DONE, response)``. The thread runs in a copy of this
+    context, so Dash's app lookup (and the ASGI request) carry over.
+    """
+    import itertools
+    import queue
+    import threading
+
+    from dash.mcp import _server
+
+    events = queue.Queue()
+    count = itertools.count(1)
+    rid = _invoke_request_id(data)
+    cancel = _register_run(rid) if rid is not None else None
+    events.cancel = cancel
+
+    def hook(message):
+        events.put({"jsonrpc": "2.0", "method": "notifications/progress",
+                    "params": {"progressToken": token, "progress": next(count),
+                               "message": message}})
+
+    def work():
+        _PROGRESS.set(hook)
+        _CANCEL.set(cancel)
+        try:
+            response = _server._process_mcp_message(data)
+        except Exception as e:  # noqa: BLE001 - always answer the call
+            response = {"jsonrpc": "2.0", "id": data.get("id"),
+                        "error": {"code": -32603, "message": f"{type(e).__name__}: {e}"}}
+        finally:
+            if cancel is not None:
+                _unregister_run(rid, cancel)
+        events.put((_STREAM_DONE, response))
+
+    ctx = contextvars.copy_context()
+    threading.Thread(target=ctx.run, args=(work,), daemon=True,
+                     name="fastdash-mcp-progress").start()
+    return events
+
+
+def _sse(message):
+    return f"event: message\ndata: {json.dumps(message)}\n\n"
+
+
+def _wants_progress(accept, data):
+    """The progressToken when this POST should be answered as a stream."""
+    if "text/event-stream" not in (accept or ""):
+        return None
+    return _progress_token(data)
+
+
+def _install_flask_progress_stream(fd, mcp_path):
+    """Answer an ``invoke`` that carries a progressToken as an SSE stream (#371).
+
+    Dash answers every POST /mcp with one JSON body, so a tool can't send
+    anything until it returns. For that one case this answers instead: one
+    progress notification per frame the callback yields, then the result.
+    Every other request goes to Dash unchanged.
+    """
+    server = getattr(fd.app, "server", None)
+    if server is None or not hasattr(server, "before_request"):
+        return
+    url = (fd.app.config.routes_pathname_prefix + mcp_path.strip("/")).rstrip("/")
+
+    def progress_stream():
+        from flask import Response, g, request
+
+        if request.method != "POST" or request.path.rstrip("/") != url:
+            return None
+        data = request.get_json(silent=True)
+        if _handle_cancel_notification(data):
+            return None                   # Dash still answers it (202)
+        token = _wants_progress(request.headers.get("Accept"), data)
+        if token is None:
+            rid = _invoke_request_id(data)
+            if rid is not None:
+                # A plain invoke runs in this request: let a cancel reach it.
+                event = _register_run(rid)
+                _CANCEL.set(event)
+                g.fastdash_cancel = (rid, event)
+            return None
+        _warn_on_remote_client()
+        events = _start_progress_run(data, token)
+
+        def body():
+            done = False
+            try:
+                while True:
+                    item = events.get()
+                    if isinstance(item, tuple) and item[0] is _STREAM_DONE:
+                        done = True
+                        yield _sse(item[1])
+                        return
+                    yield _sse(item)
+            finally:
+                # The client went away mid-run: stop at the next yield (#420).
+                if not done and events.cancel is not None:
+                    events.cancel.set()
+
+        resp = Response(body(), mimetype="text/event-stream")
+        resp.headers["Cache-Control"] = "no-cache, no-transform"
+        session = request.headers.get("Mcp-Session-Id")
+        if session:
+            resp.headers["Mcp-Session-Id"] = session
+        return resp
+
+    def release_run(_exc=None):
+        from flask import g
+
+        entry = g.pop("fastdash_cancel", None)
+        if entry is not None:
+            _unregister_run(*entry)
+            _CANCEL.set(None)         # a reused thread must not inherit it
+
+    server.before_request(progress_stream)
+    server.teardown_request(release_run)
+
+
+AGENT_ACTIVITY_MODES = (None, "notify")
+NOTICE_VALUE_MAX_CHARS = 40
+NOTICE_MAX_INPUTS = 4
+# A notice is news only while it is fresh: with no browser open nothing drains
+# the queue, so it keeps only the newest few and a page loaded later doesn't
+# get a burst of stale notices.
+NOTICE_MAX_AGE_S = 10.0
+NOTICE_MAX_QUEUED = 10
+
+
+def check_agent_activity(value):
+    """Validate the ``agent_activity=`` argument; return it unchanged."""
+    if value not in AGENT_ACTIVITY_MODES:
+        raise ValueError(
+            "agent_activity must be 'notify' (show a notice in the browser when "
+            "an agent sets an input or runs the app) or None (no notice), got "
+            "%r." % (value,)
+        )
+    return value
+
+
+def agent_notifications(messages):
+    """Mantine ``sendNotifications`` payload for queued agent-activity notices."""
+    return [
+        {
+            "action": "show",
+            "id": f"fd-agent-activity-{uuid.uuid4().hex}",
+            "title": "Agent",
+            "message": m,
+            "color": "violet",
+            "autoClose": 4000,
+        }
+        for m in messages
+    ]
+
+
+def _notice_value(value):
+    """A short, display-safe rendering of one value for a notice."""
+    try:
+        text = json.dumps(value, ensure_ascii=False, default=str)
+    except Exception:  # noqa: BLE001 - a notice never breaks a tool call
+        text = str(value)
+    if len(text) > NOTICE_VALUE_MAX_CHARS:
+        text = text[: NOTICE_VALUE_MAX_CHARS - 3] + "..."
+    return text
+
+
+def _notice_assignments(pairs):
+    """``n = 42, factor = 3`` for (id, value) pairs, capped at a few."""
+    pairs = list(pairs)
+    parts = [f"{k} = {_notice_value(v)}" for k, v in pairs[:NOTICE_MAX_INPUTS]]
+    if len(pairs) > NOTICE_MAX_INPUTS:
+        parts.append(f"{len(pairs) - NOTICE_MAX_INPUTS} more")
+    return ", ".join(parts)
 
 
 class MCPState:
@@ -146,6 +654,29 @@ class MCPState:
         # never shrinks: a credential that was in the mirror must stay masked
         # even after the form that declared it is replaced.
         self.secret_ids: set = set()
+        # agent_activity="notify": each agent change queues a short notice the
+        # browser drain shows as a toast, so a human watching can tell an
+        # agent's edit from their own (#377). Off unless the app turns it on.
+        self.notify_activity: bool = False
+        self._notices: collections.deque = collections.deque(maxlen=NOTICE_MAX_QUEUED)
+
+    @property
+    def pending_notices(self) -> list[str]:
+        return [m for _, m in self._notices]
+
+    def add_notice(self, message: str) -> None:
+        if self.notify_activity:
+            self._notices.append((time.monotonic(), message))
+
+    def pop_pending_notices(self) -> list[str]:
+        """The queued notices still fresh enough to show, oldest first."""
+        cutoff = time.monotonic() - NOTICE_MAX_AGE_S
+        out = []
+        while self._notices:
+            ts, message = self._notices.popleft()
+            if ts >= cutoff:
+                out.append(message)
+        return out
 
     def set_current_specs(self, specs, keep=()) -> None:
         """Point the contract at the form that is now on screen.
@@ -314,7 +845,7 @@ def _coerce_for_callback(fd, kwargs):
         tag = getattr(comp, "tag", None)
         if tag == "Enum":
             kwargs[key] = _coerce_enum(value, comp)
-        elif tag == "Literal":
+        elif tag in ("Literal", "Annotated"):
             kwargs[key] = _coerce_literal(value, comp)
         elif tag == "Dictionary":
             kwargs[key] = _coerce_dict(value, comp)         # #231
@@ -325,6 +856,10 @@ def _coerce_for_callback(fd, kwargs):
                 kwargs[key] = _b64_to_pil(value)
             except Exception:             # noqa: BLE001 - leave odd values alone
                 pass
+        elif tag == "DataFrame":          # validated as CSV already (#466)
+            from fast_dash.utils import _csv_uri_to_df
+
+            kwargs[key] = _csv_uri_to_df(value, key)
     return kwargs
 
 
@@ -396,12 +931,26 @@ def _seed_dependents(fd, state, components):
             continue
         try:
             _data, value = FastDash._apply_dependency_resolver(
-                resolver, state.inputs.get(parent)
+                resolver, state.inputs.get(parent), _parent_component(fd, parent)
             )
         except Exception:
             continue
         if value is not _dash.no_update and value is not None:
             state.inputs[cid] = value
+
+
+def _missing_value(fd, kwargs, param):
+    """True when a required ``param`` has no usable value in ``kwargs`` (#463)."""
+    if param not in kwargs:
+        return True
+    if kwargs[param] is not None:
+        return False
+    from fast_dash.utils import _accepts_none
+    try:
+        p = inspect.signature(fd.callback_fn).parameters.get(param)
+    except (TypeError, ValueError):
+        return False
+    return p is not None and not _accepts_none(fd.callback_fn, p)
 
 
 def _json_type_name(annotation, default="string") -> str:
@@ -465,6 +1014,7 @@ def _annotation_options(annotation):
     """Allowed values for a Literal / Enum / Annotated[T, [...]] hint, else None."""
     try:
         import enum
+        import types
         import typing
         if typing.get_origin(annotation) is typing.Literal:
             # Match the UI Select, which is built with str(o) options — so an
@@ -486,8 +1036,23 @@ def _annotation_options(annotation):
             # Annotated[T, ...] with non-option metadata (e.g. a range for a
             # Slider): fall back to the wrapped type's own options.
             return _annotation_options(typing.get_args(annotation)[0])
+        # Optional[Literal[...]] / Enum | None: the choices of the wrapped
+        # type, or invoke accepted any string (#487).
+        if typing.get_origin(annotation) in (typing.Union, types.UnionType):
+            inner = [a for a in typing.get_args(annotation) if a is not type(None)]
+            if len(inner) == 1:
+                return _annotation_options(inner[0])
     except Exception:
         pass
+    return None
+
+
+def _parent_component(fd, name):
+    """The input component a ``depends_on`` parent name refers to, or None."""
+    for comp in list(getattr(fd, "inputs_with_ids", None) or []):
+        cid = _stringify_id(getattr(comp, "id", ""))
+        if name in (cid, f"input_{cid}") or cid == f"input_{name}":
+            return comp
     return None
 
 
@@ -506,7 +1071,8 @@ def _resolve_depends_on_options(fd, dep, snapshot):
         return None
     parent_val = snapshot.get(dep.parent)
     try:
-        data, _value = FastDash._apply_dependency_resolver(dep.resolver, parent_val)
+        data, _value = FastDash._apply_dependency_resolver(
+            dep.resolver, parent_val, _parent_component(fd, dep.parent))
     except Exception:
         return None
     return list(data) if isinstance(data, list) else None
@@ -543,7 +1109,8 @@ def _rerun_dependents(fd, state, changed) -> list:
         if cid in changed or param in changed:
             continue
         try:
-            _data, value = FastDash._apply_dependency_resolver(resolver, state.inputs.get(parent))
+            _data, value = FastDash._apply_dependency_resolver(
+                resolver, state.inputs.get(parent), _parent_component(fd, parent))
         except Exception:        # noqa: BLE001 - a failing resolver leaves the child as is
             continue
         if value is _dash.no_update:
@@ -631,6 +1198,73 @@ REDACTED = "********"
 _SPEC_KEYS = frozenset({"name", "type", "label", "value", "props"})
 
 
+def _spec_item_schema() -> dict:
+    """JSON Schema for one ``set_form`` spec, as the tool advertises it (#439).
+
+    Without it the tool's input schema was ``{"items": {}}``, so an agent had
+    nothing in-protocol telling it the wrapper keys and guessed them (``id``,
+    ``component_type``) on its first call. Built per ``tools/list`` so the
+    ``type`` enum tracks :data:`fast_dash.dynamic.COMPONENT_REGISTRY`.
+    """
+    type_schema = {"type": "string",
+                   "description": ("Component type; list_component_types() "
+                                   "describes each one and its props.")}
+    types = _component_types()
+    if types:
+        type_schema["enum"] = types
+    return {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string",
+                     "description": ("Unique field id: the callback keyword "
+                                     "argument the value is passed as.")},
+            "type": type_schema,
+            "label": {"type": "string",
+                      "description": "Label shown on the field (default: from name)."},
+            "value": {"description": "Initial value."},
+            "default": {"description": "Alias for value (describe_app's key)."},
+            "props": {"type": "object",
+                      "description": ("Props of that type, e.g. a Slider's "
+                                      "min/max/step or a Select's data; "
+                                      "list_component_types(component_type=...)"
+                                      " gives allowed_props.")},
+        },
+        "required": ["name", "type"],
+        "additionalProperties": False,
+    }
+
+
+class _SpecList(list):
+    """``set_form``'s ``specs`` annotation: a plain list at runtime, but with
+    the spec-item schema in the tool's MCP ``inputSchema`` (#439).
+
+    Dash builds the schema with pydantic's ``TypeAdapter``. A TypedDict would
+    come out as a ``$ref`` into a ``$defs`` nested under the property, which
+    doesn't resolve against the root of ``inputSchema``, and ``Annotated``
+    metadata is dropped by ``typing.get_type_hints``. A class with its own
+    pydantic hooks keeps the schema inline and survives both.
+    """
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, source, handler):
+        from pydantic_core import core_schema
+        return core_schema.list_schema()
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, schema, handler):
+        return {"type": "array", "items": _spec_item_schema()}
+
+
+# What list_component_types reports about the spec wrapper itself (#439).
+_SPEC_KEYS_INFO = {
+    "required": ["name", "type"],
+    "optional": ["label", "value", "props"],
+    "aliases": {"default": "value"},
+    "example": {"name": "level", "type": "Slider",
+                "props": {"min": 0, "max": 10}},
+}
+
+
 def _is_password_component(comp) -> bool:
     return type(getattr(comp, "component", comp)).__name__ == "PasswordInput"
 
@@ -681,7 +1315,7 @@ def _secret_values(fd, state=None) -> list:
     return values
 
 
-def _scrub_secrets(payload, secrets):
+def _scrub_secrets(payload, secrets, hits=None):
     """Mask any secret that shows up *inside* an output payload (#194).
 
     The input axis of this leak was closed in #151 (describe_app's
@@ -695,6 +1329,12 @@ def _scrub_secrets(payload, secrets):
     Redaction is by *content*, not by field: the secret is masked wherever it
     appears in a summary, including nested inside a str/list/dict, because a
     field-level mask leaks through siblings and stringified containers.
+
+    A short or common secret (a PIN, a word) also masks the same text where it
+    means something else: with ``pin="42"`` every ``42`` in the output becomes
+    ``********``. That is on purpose -- any of them could be the PIN -- so the
+    callers report which outputs were masked (``hits`` collects a True per
+    replacement) instead of handing back silently changed data (#380).
     """
     if not secrets:
         return payload
@@ -703,12 +1343,25 @@ def _scrub_secrets(payload, secrets):
         for secret in secrets:
             if secret in scrubbed:
                 scrubbed = scrubbed.replace(secret, REDACTED)
+                if hits is not None:
+                    hits.append(True)
         return scrubbed
     if isinstance(payload, dict):
-        return {k: _scrub_secrets(v, secrets) for k, v in payload.items()}
+        return {k: _scrub_secrets(v, secrets, hits) for k, v in payload.items()}
     if isinstance(payload, (list, tuple)):
-        return type(payload)(_scrub_secrets(v, secrets) for v in payload)
+        return type(payload)(_scrub_secrets(v, secrets, hits) for v in payload)
     return payload
+
+
+def _scrub_outputs(outputs, secrets):
+    """Scrub each output; also return the ids where something was masked."""
+    scrubbed, redacted = {}, []
+    for cid, value in outputs.items():
+        hits = []
+        scrubbed[cid] = _scrub_secrets(value, secrets, hits)
+        if hits:
+            redacted.append(cid)
+    return scrubbed, redacted
 
 
 def _redact(entry, value):
@@ -776,8 +1429,12 @@ def _type_error(entry, value):
             return f"expected a date as YYYY-MM-DD (no time), got {value!r}"     # #288
         if tag == "DateTimeInput" and value and not _is_iso_datetime(value):
             return f"expected a date and time as YYYY-MM-DD HH:mm:ss, got {value!r}"
+        if tag == "ColorInput" and value and not _is_color(value):
+            return (f"expected a color such as '#1c7ed6' (hex, rgb(), hsl() or "
+                    f"a CSS color name), got {value!r}")                         # #423
         if tag in ("Upload", "UploadImage") and value:
-            return _upload_error(tag, value)                                      # #326
+            return _upload_error(tag, value,
+                                 csv=entry.get("parsed_as") == "DataFrame")      # #326, #466
     elif jtype == "array":
         if not isinstance(value, (list, tuple)):
             return f"expected an array, got {type(value).__name__} ({value!r})"
@@ -792,10 +1449,35 @@ def _type_error(entry, value):
 _STRING_WIDGETS = {"Text", "TextInput", "TextArea", "ColorInput", "PasswordInput",
                    "DateInput", "DateTimeInput", "Upload", "UploadImage"}
 
-_DATE_FORMATS = {"DateInput": "YYYY-MM-DD", "DateTimeInput": "YYYY-MM-DD HH:mm:ss"}
+# The value shape a widget emits, reported as ``props.format`` so an agent can
+# build a valid value (#288). A ColorInput emits hex by default (#423).
+_DATE_FORMATS = {"DateInput": "YYYY-MM-DD", "DateTimeInput": "YYYY-MM-DD HH:mm:ss",
+                 "ColorInput": "#rrggbb"}
+
+_HEX_COLOR = __import__("re").compile(
+    r"#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")
+_FUNC_COLOR = __import__("re").compile(
+    r"(?:rgba?|hsla?)\(\s*[-+0-9.%deg\s,/]+\)", __import__("re").IGNORECASE)
 
 
-def _upload_error(tag, value):
+def _is_color(value):
+    """True for a color string the widget or Plotly accepts (#423).
+
+    The ColorInput resets anything else on blur, so a non-color is a value the
+    UI can never send. Hex, rgb()/rgba()/hsl()/hsla() and the CSS color names
+    pass; a ColorInput set to another format still emits one of these.
+    """
+    text = value.strip()
+    if _HEX_COLOR.fullmatch(text) or _FUNC_COLOR.fullmatch(text):
+        return True
+    try:
+        from _plotly_utils.basevalidators import ColorValidator
+        return text.lower() in ColorValidator.named_colors
+    except Exception:                 # noqa: BLE001 - no name list: hex/func only
+        return False
+
+
+def _upload_error(tag, value, csv=False):
     """Why a string isn't what an upload widget emits, else None (#326).
 
     dcc.Upload hands the callback a ``data:<mime>;base64,<payload>`` URI, and an
@@ -821,6 +1503,15 @@ def _upload_error(tag, value):
                 img.verify()
         except Exception:        # noqa: BLE001 - any failure means "not an image"
             return "expected an image (data:image/...;base64,...), got data that isn't one"
+    if csv:
+        import io
+
+        import pandas as pd
+
+        try:
+            pd.read_csv(io.BytesIO(data))
+        except Exception as e:   # noqa: BLE001 - any parse failure means "not a CSV"
+            return f"expected a CSV file (data:text/csv;base64,...), but it doesn't parse as CSV: {e}"
     return None
 
 
@@ -905,6 +1596,21 @@ _DISPLAY_ONLY = {"Markdown"}
 
 _NO_FORM = ("this DynamicDash app has no form yet: call set_form() to build one, "
             "then set its inputs")
+
+
+_NO_FORM_NEXT_STEP = (
+    "This DynamicDash app has no form yet. Call set_form(specs) to build one "
+    "(list_component_types() gives the types, their props and spec_keys), "
+    "then describe_app() again to see its inputs.")
+
+
+def _form_display_text(state):
+    """The text of the form's display-only blocks (the ``placeholder=`` hint)."""
+    specs = getattr(state, "current_specs", None) or []
+    parts = [s.get("value") for s in specs
+             if s.get("type") in _DISPLAY_ONLY and isinstance(s.get("value"), str)
+             and s.get("value").strip()]
+    return "\n\n".join(parts)
 
 
 def _dynamic_kwargs(fd, snapshot, state):
@@ -1066,6 +1772,8 @@ def _describe_static_inputs(fd, snapshot):
             # A component-class hint (`level: Slider = 3`) or no hint at all says
             # nothing about the value's JSON type -- the widget does (#198, #218).
             jtype = _spec_json_type(tag)
+        if d["tag"] == "DataFrame":
+            jtype = "string"                # a CSV upload's data URI (#466)
         entry = {
             "id": cid,
             "tag": tag,
@@ -1076,6 +1784,10 @@ def _describe_static_inputs(fd, snapshot):
             "required": p is not None and p.default is inspect.Parameter.empty
             and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD),
         }
+        if d["tag"] == "DataFrame":
+            # The callback gets a DataFrame parsed from the uploaded CSV (#466).
+            entry["accepts"] = "text/csv"
+            entry["parsed_as"] = "DataFrame"
         entry["default"] = _jsonify_for_mcp(_redact(entry, default))
         entry["current_value"] = _jsonify_for_mcp(_redact(entry, cur))
         bounds = _component_bounds(components.get(cid))
@@ -1085,6 +1797,14 @@ def _describe_static_inputs(fd, snapshot):
             # The value shape a date widget emits, so an agent can build one
             # even for a required input with no default (#288).
             entry["props"] = {**(entry.get("props") or {}), "format": _DATE_FORMATS[tag]}
+        # The cascade edge (#409): the parent whose value drives this input's
+        # options or value. The same attribute _rerun_dependents follows for
+        # set_input's "updated", so the contract and the reply agree.
+        parent = getattr(components.get(cid), "_depends_on_parent", None)
+        if parent is None and p is not None and isinstance(p.default, depends_on):
+            parent = p.default.parent
+        if parent is not None:
+            entry["depends_on"] = str(parent)
         contract.append(entry)
     return contract
 
@@ -1116,7 +1836,7 @@ def _value_kind(value):
         pass
     try:
         import pandas as pd
-        if isinstance(value, pd.DataFrame):
+        if isinstance(value, (pd.DataFrame, pd.Series)):
             return _OUTPUT_KIND["DataTable"]
     except Exception:            # noqa: BLE001
         pass
@@ -1194,16 +1914,25 @@ def _input_widget_tag(component, raw_tag):
     return _INPUT_WIDGET_TAG.get(name, raw_tag)
 
 
+# describe_app is the call an agent repeats all through a drive loop, so an
+# output's current_value stays whole only up to this many characters of JSON.
+# Past that it is the compact history summary, and get_invocation has the
+# value in full (#366).
+DESCRIBE_VALUE_MAX_CHARS = 2000
+
+
 def _describe_outputs(fd, state=None):
     """Per-output contract: what ``invoke`` will produce, without running it.
 
     ``describe_app`` used to report inputs only, so the sole way for a headless
     agent to learn what an app returns was to *call* it — discovery by side
-    effect (#152). Each entry is ``{id, tag, type, label}``, plus a summary of
-    the value currently on screen once something has run.
+    effect (#152). Each entry is ``{id, tag, type, label}``, plus the value of
+    the last run once something has run: whole when it's small, else a summary
+    with ``current_value_summarized`` and the ``history_index`` that
+    ``get_invocation`` returns it from in full (#366).
     """
     from fast_dash.Components import expand_return_annotation
-    from fast_dash.utils import _output_for_mcp
+    from fast_dash.utils import _output_for_mcp, _summarize_for_history
 
     # DynamicDash stores its prepared outputs under the private name, same as
     # _enumerate_outputs already reaches for — without this fallback the output
@@ -1260,10 +1989,36 @@ def _describe_outputs(fd, state=None):
             # The value itself, not the history preview (#261) -- and masked:
             # an output derived from a PasswordInput must not read back in the
             # clear here any more than it does from invoke (#194).
-            entry["current_value"] = _scrub_secrets(
-                _output_for_mcp(state.outputs[cid]), _secret_values(fd, state))
+            secrets = _secret_values(fd, state)
+            hits = []
+            full = _scrub_secrets(_output_for_mcp(state.outputs[cid]), secrets, hits)
+            if len(json.dumps(full, default=str)) <= DESCRIBE_VALUE_MAX_CHARS:
+                entry["current_value"] = full
+            else:
+                # A 100-row table made every describe_app 55x bigger (#366).
+                entry["current_value"] = _scrub_secrets(
+                    _summarize_for_history(state.outputs[cid]), secrets)
+                entry["current_value_summarized"] = True
+                if state.full_history:
+                    entry["history_index"] = next(reversed(state.full_history))
+            if hits:
+                # Some ******** in it is a masked secret, not the app's text (#380).
+                entry["redacted"] = True
         outputs.append(entry)
     return outputs
+
+
+def _cannot_be_empty(fd, component_id):
+    """True for a dropdown the browser can't blank once it has a value (#499).
+
+    A ``depends_on`` child is left out: it holds None until an option is chosen.
+    """
+    for comp in getattr(fd, "inputs_with_ids", None) or []:
+        if _stringify_id(getattr(comp, "id", "")) == component_id:
+            return (getattr(comp, "allowDeselect", None) is False
+                    and getattr(comp, "value", None) is not None
+                    and getattr(comp, "_depends_on_resolver", None) is None)
+    return False
 
 
 def _option_error(fd, component_id, value, snapshot, state=None):
@@ -1276,14 +2031,17 @@ def _option_error(fd, component_id, value, snapshot, state=None):
     contract comes from :func:`_input_contract`, so a DynamicDash form an agent
     built with ``set_form`` is validated against *its own* declared options and
     bounds rather than skipped (issue #144). Permissive by design: an input with
-    no advertised options, type or bounds accepts any value, and ``None`` always
-    clears a selection. For a MultiSelect (list value) every element must be a
+    no advertised options, type or bounds accepts any value, and ``None`` clears
+    a selection unless the dropdown can't be emptied (#499). For a MultiSelect (list value) every element must be a
     legal key.
     """
     for entry in _input_contract(fd, snapshot, state):
         if entry["id"] != component_id:
             continue
         if value is None:
+            if _cannot_be_empty(fd, component_id):
+                return (f"value None is not allowed: {component_id!r} always has one of "
+                        "its options (only an Optional[...] input can be empty)")
             return None
         options = entry.get("options")
         if options:
@@ -1473,6 +2231,16 @@ def _register_chat_mcp_tools(fd, mcp_enabled) -> None:
                 errors[name] = bad
         if errors:
             return {"ok": False, "error": "invalid setting value(s)", "errors": errors}
+        # A setting the agent leaves out takes the value describe_app reports
+        # and the sidebar sends, not the raw annotation default: a
+        # `str = ["a", "b"]` dropdown starts on "a", not the list (#424).
+        filled = dict(settings)
+        for name, cid in ids.items():
+            if name not in filled:
+                if cid in snapshot:
+                    filled[name] = snapshot[cid]
+                elif name in snapshot:
+                    filled[name] = snapshot[name]
 
         frames = []
 
@@ -1483,7 +2251,7 @@ def _register_chat_mcp_tools(fd, mcp_enabled) -> None:
         try:
             result = run_turn(
                 fd.callback_fn, query.strip(),
-                history=history, settings=settings, emit=_emit,
+                history=history, settings=filled, emit=_emit,
                 friendly_error=lambda m: m, thread_id=_MCP_CHAT_SID,
             )
         except Exception as e:                     # defensive: never crash /mcp
@@ -1502,6 +2270,39 @@ def _register_chat_mcp_tools(fd, mcp_enabled) -> None:
         return {"ok": True, "content": result["content"], "frames": safe_frames}
 
 
+def _dash_tool_registry() -> dict:
+    """Dash's process-global ``{tool name: registration}`` dict, or ``{}``."""
+    try:
+        from dash.mcp._decorator import MCP_DECORATED_FUNCTIONS
+    except ImportError:
+        return {}
+    return MCP_DECORATED_FUNCTIONS
+
+
+def _release_mcp(fd) -> bool:
+    """Give up ``fd``'s claim on this process's MCP tool registry (#457).
+
+    Removes the tools ``fd`` registered (only those, and only if no other app
+    has replaced them) and frees the ownership slot, so the next app built
+    with ``mcp_server=True`` can mount. ``fd`` is marked released: its own
+    ``/mcp`` is done, since a later request there could otherwise pick up the
+    next app's tools. Returns whether ``fd`` was the owner.
+    """
+    global _mcp_owner
+    owner = _mcp_owner() if _mcp_owner is not None else None
+    if owner is not fd:
+        return False
+    registry = _dash_tool_registry()
+    for name, fn in (getattr(fd, "_mcp_tools", None) or {}).items():
+        entry = registry.get(name)
+        if entry is not None and entry.get("fn") is fn:
+            del registry[name]
+    fd._mcp_tools = {}
+    fd._mcp_released = True
+    _mcp_owner = None
+    return True
+
+
 def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
     """Mount Dash's native MCP server on ``fd.app`` and register fast_dash tools.
 
@@ -1509,7 +2310,21 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
     components, ``get_dash_component``) to Dash and registers fast_dash's
     stateful "drive the app" tools on top via ``mcp_enabled``.
     """
-    enable_mcp_server, configure_mcp_server, mcp_enabled = _ensure_dash_mcp()
+    enable_mcp_server, configure_mcp_server, dash_mcp_enabled = _ensure_dash_mcp()
+
+    def mcp_enabled(*, name, **kwargs):
+        # Record each tool this app puts in Dash's process-global registry, so
+        # ``_release_mcp`` can take back exactly these and nothing else (#457).
+        register = dash_mcp_enabled(name=name, **kwargs)
+
+        def wrap(fn):
+            out = register(fn)
+            entry = _dash_tool_registry().get(name)
+            if entry is not None:
+                fd._mcp_tools[name] = entry.get("fn")
+            return out
+
+        return wrap
 
     from fast_dash.utils import _jsonify_for_mcp, _output_for_mcp, _summarize_for_history
 
@@ -1536,10 +2351,13 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
             "MCP tool registry is process-global, so mounting a second one would "
             "silently repoint BOTH /mcp endpoints at this app and an agent "
             "driving the first app would run this app's callback instead. Run one "
-            "MCP-enabled app per process."
+            "MCP-enabled app per process. In tests, close the earlier app's "
+            "mcp_test_client() (client.close(), or use it in a with block) to "
+            "release it."
         )
     _mcp_owner = weakref.ref(fd)
     fd._mcp_mounted = True
+    fd._mcp_tools = {}
 
     # Delegate the introspection surface to Dash; hide the noisy internal Dash
     # callbacks (process_input, toggle_sidebar, ...). fast_dash's `invoke` tool
@@ -1559,9 +2377,14 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         _override_mcp_instructions()
         _patch_get_dash_component()         # #297
         _patch_tool_images()                # #312
+        _patch_remote_client_warning()      # #363
+        auth = getattr(fd, "_mcp_auth", None)
+        if not getattr(fd, "_backend", None):
+            _install_flask_mcp_auth(fd, mcp_path)       # #427
         enable_mcp_server(fd.app, mcp_path)
         if getattr(fd, "_backend", None):
-            _install_asgi_mcp_request_context(fd.app.server, mcp_path)
+            _require_guard(_install_asgi_mcp_request_context(
+                fd.app.server, mcp_path, auth=auth), auth)
         return
 
     # ----- fast_dash value-add tools (stateful: drive the live app) --------- #
@@ -1601,12 +2424,13 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
             return {"ok": False, "error": bad, "id": component_id}
         state.inputs[component_id] = value
         state.pending_inputs[component_id] = value
+        echoed = _echo(entries, component_id, value)
+        state.add_notice("An agent set " + _notice_assignments([(component_id, echoed)]))
         # Changing a depends_on parent re-runs its child (#279) and drops a
         # child value its new options no longer hold (#191).
         updated = _rerun_dependents(fd, state, {component_id})
         cleared = _clear_stale_dependents(fd, state)
-        out = {"ok": True, "id": component_id,
-               "value": _echo(entries, component_id, value)}
+        out = {"ok": True, "id": component_id, "value": echoed}
         if updated:
             out["updated"] = updated
         if cleared:
@@ -1619,12 +2443,19 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         """Bulk-update multiple input values (keyed by parameter name).
 
         The argument is named ``inputs`` to match ``invoke(inputs=...)``.
+        Atomic, like ``invoke``: if any value is rejected, nothing is set,
+        ``ok`` is false, ``applied`` is empty and ``errors`` names each bad key.
+        An unknown key also returns ``known_ids``, the ids the app accepts.
         """
         snapshot = dict(state.inputs)
         entries = _contract_index(snapshot)
         if not entries and _is_dynamic(fd) and inputs:
             return {"ok": False, "error": _NO_FORM, "applied": {}, "errors": {}}
-        applied, errors = {}, {}
+        staged, errors = {}, {}
+        # Validate everything against a snapshot first, in order, so a child is
+        # checked against a parent set earlier in the same call (#279). Commit
+        # only if every key passed: a partial apply behind ok=False left the
+        # mirror half-changed and the next invoke() ran on it (#368).
         for k, v in (inputs or {}).items():
             if entries and k not in entries:
                 errors[k] = "unknown id"
@@ -1633,10 +2464,21 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
             if bad:
                 errors[k] = bad
                 continue
+            snapshot[k] = v
+            staged[k] = v
+        if errors:
+            out = {"ok": False, "applied": {}, "errors": errors}
+            if entries and any(k not in entries for k in errors):
+                # As set_input and invoke do, so a typo self-corrects (#449).
+                out["known_ids"] = sorted(entries)
+            return out
+        applied = {}
+        for k, v in staged.items():
             state.inputs[k] = v
             state.pending_inputs[k] = v
-            snapshot[k] = v
             applied[k] = _echo(entries, k, v)
+        if applied:
+            state.add_notice("An agent set " + _notice_assignments(applied.items()))
         updated = _rerun_dependents(fd, state, set(applied))   # #279
         cleared = _clear_stale_dependents(fd, state)          # #191
         out = {"ok": not errors, "applied": applied, "errors": errors}
@@ -1708,10 +2550,13 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
 
         # A parameter with no default and no value would otherwise surface as a
         # raw TypeError; name what's missing, as describe_app's `required` does.
+        # A browser that opened the page mirrors an empty field as None, so the
+        # key is present -- None counts as missing unless the hint allows it,
+        # the same check the UI's Run applies (#463).
         missing = [
             e["id"] for e in _input_contract(fd, snapshot, state)
             if e.get("required")
-            and _param_name_from_id(e["id"], fd.callback_fn) not in kwargs
+            and _missing_value(fd, kwargs, _param_name_from_id(e["id"], fd.callback_fn))
         ]
         if missing:
             return {"ok": False, "error": f"missing required input(s): {missing}",
@@ -1724,6 +2569,14 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         # Secrets go into the callback but never come back out — not in the
         # error echo, and not in the history a later get_invocation reads (#151).
         entries = _contract_index(snapshot)
+
+        # Announced before the run, so a human watching a long run knows the
+        # agent started it (#377). Values are masked like every echo.
+        notice = "An agent is running the app"
+        if inputs:
+            notice += " with " + _notice_assignments(
+                (k, _echo(entries, k, v)) for k, v in inputs.items())
+        state.add_notice(notice)
 
         def _kwargs_summary():
             out = {}
@@ -1739,32 +2592,68 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         t0 = time.time()
         try:
             from fast_dash.utils import _drain_generator
-            result = _drain_generator(fd.callback_fn(**kwargs))  # #207
+            result = fd.callback_fn(**kwargs)
+            progress = _PROGRESS.get()
+            push = None
+            if progress is not None and inspect.isgenerator(result):
+                # The caller asked for progress: each yielded frame goes out as
+                # a notification while the run goes on (#371).
+                frame_secrets = _secret_values(fd, state)
+
+                def push(frame):
+                    try:
+                        progress(_progress_message(fd, frame, frame_secrets))
+                    except Exception:  # noqa: BLE001 - progress never breaks a run
+                        pass
+            cancel = _CANCEL.get()
+            if cancel is not None and inspect.isgenerator(result):
+                result = _drain_cancellable(result, push, cancel)  # #420
+            else:
+                result = _drain_generator(result, push=push)  # #207
         except Exception as e:
+            # Only the exception type: its text can carry an input value.
+            state.add_notice(f"The agent's run failed ({type(e).__name__})")
             return {
                 "ok": False,
                 "error": f"{type(e).__name__}: {e}",
                 "kwargs_summary": _kwargs_summary(),
             }
         dt_ms = round((time.time() - t0) * 1000, 1)
+        if result is _CANCELLED:
+            # Stopped at a yield: the agent cancelled or went away (#420).
+            state.add_notice("The agent cancelled the run")
+            return {"ok": False, "cancelled": True, "duration_ms": dt_ms,
+                    "error": "cancelled: the client cancelled the call or "
+                             "disconnected, so the run stopped at its next yield"}
 
         # Split exactly as this app's UI does: a static app fans out a tuple only
         # (a list is one value), DynamicDash fans out a list too (#237).
         split = isinstance(result, tuple) or (_is_dynamic(fd) and isinstance(result, list))
         result_list = list(result) if split else [result]
+        n_out = len(_enumerate_outputs(fd))
+        if not _is_dynamic(fd) and n_out and len(result_list) != n_out:
+            from fast_dash.utils import _check_return_arity
+            try:
+                _check_return_arity(result_list, n_out,
+                                    getattr(fd.callback_fn, "__name__", "callback"))
+            except ValueError as e:
+                state.add_notice("The agent's run failed (ValueError)")
+                return {"ok": False, "error": f"ValueError: {e}",
+                        "kwargs_summary": _kwargs_summary()}
         # A callback that derives its output from a PasswordInput would otherwise
         # hand the credential back in the clear -- the output axis of the #151
         # leak. The live browser still receives the real value; only what goes
         # back over /mcp is scrubbed (#194).
         secrets = _secret_values(fd, state)
-        out_summary, out_full, raw = {}, {}, {}
+        out_summary, raw = {}, {}
         for d, val in zip(_enumerate_outputs(fd), result_list):
             state.outputs[d["id"]] = val
             state.pending_outputs[d["id"]] = val
             raw[d["id"]] = val
             # History keeps the compact summary; the agent gets the value (#261).
             out_summary[d["id"]] = _scrub_secrets(_summarize_for_history(val), secrets)
-            out_full[d["id"]] = _scrub_secrets(_output_for_mcp(val), secrets)
+        out_full, redacted = _scrub_outputs(
+            {k: _output_for_mcp(v) for k, v in raw.items()}, secrets)
         _attach_images(raw, out_full)
 
         entry_summary = {
@@ -1776,17 +2665,27 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         entry_full = {**entry_summary, "_full_kwargs": kwargs, "_full_result": result,
                       "_full_outputs": raw}
         idx = state.append_history(entry_summary, entry_full)
-        return {
+        out = {
             "ok": True,
             "duration_ms": dt_ms,
             "outputs": out_full,
             "history_index": idx,
         }
+        if redacted:
+            # These outputs had a secret's value masked out of them (#380).
+            out["redacted"] = redacted
+        return out
 
     @mcp_enabled(name="set_form", expose_docstring=True)
     @_structured_errors
-    def set_form(specs: list) -> dict:
+    def set_form(specs: _SpecList) -> dict:
         """Replace the form on a DynamicDash app with a new spec list.
+
+        Each spec is ``{"name": ..., "type": ..., "label": ..., "value": ...,
+        "props": {...}}``; ``name`` and ``type`` are required, and any other
+        key is rejected. For example ``{"name": "level", "type": "Slider",
+        "props": {"min": 0, "max": 10}}``. list_component_types() gives the
+        legal types and each one's props.
 
         The DynamicDash drain re-renders the form live within ~500ms. Plain
         FastDash apps reject this tool.
@@ -1849,9 +2748,12 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         parent = getattr(fd, "parent_control", None) or {}
         state.set_current_specs(specs, keep={parent.get("name")} - {None})
         display = sum(1 for sp in specs if isinstance(sp, dict) and sp.get("type") in _DISPLAY_ONLY)
+        n_fields = len(specs) - display
+        state.add_notice(f"An agent rebuilt the form ({n_fields} field"
+                         f"{'' if n_fields == 1 else 's'})")
         # `count` is the number of inputs describe_app will list; display-only
         # blocks are reported separately (#282).
-        return {"ok": True, "count": len(specs) - display, "display_only": display}
+        return {"ok": True, "count": n_fields, "display_only": display}
 
     @mcp_enabled(name="get_invocation", expose_docstring=True)
     @_structured_errors
@@ -1870,9 +2772,10 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         secrets = _secret_values(fd, state)
         raw = entry.get("_full_outputs") or {}
         # The run's full outputs, as invoke returned them (#261).
-        outputs = {k: _scrub_secrets(_output_for_mcp(v), secrets) for k, v in raw.items()}
+        outputs, redacted = _scrub_outputs(
+            {k: _output_for_mcp(v) for k, v in raw.items()}, secrets)
         _attach_images(raw, outputs)
-        return {
+        out = {
             "ok": True,
             "ts": entry["ts"],
             "duration_ms": entry["duration_ms"],
@@ -1880,16 +2783,40 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
             "outputs_summary": _scrub_secrets(entry["outputs"], secrets),
             "outputs": outputs,
         }
+        if redacted:
+            out["redacted"] = redacted                          # #380
+        return out
 
     @mcp_enabled(name="list_component_types", expose_docstring=True)
     @_structured_errors
-    def list_component_types() -> dict:
-        """List the legal ``type`` values for a DynamicDash UI spec.
+    def list_component_types(component_type: str = None) -> dict:
+        """List the legal ``type`` values for a DynamicDash UI spec, and their props.
 
         ``display_only`` names the types that show content but are not inputs:
         they never appear in describe_app and are never passed to the callback.
+        ``common_props`` gives, per type, the props most specs need (a Slider's
+        ``min``/``max``/``step``, a Select's ``data`` options), to put under a
+        spec's ``"props"``. ``spec_keys`` gives the keys a ``set_form`` spec
+        itself takes, with an example spec.
+
+        Pass ``component_type`` (e.g. ``"Slider"``) for that type alone:
+        ``allowed_props`` is every prop it accepts (``set_form`` rejects any
+        other), ``enforced_props`` the ones ``set_input``/``invoke`` check a
+        value against, and ``value_prop`` the prop that holds its value.
         """
-        return {"types": _component_types(), "display_only": sorted(_DISPLAY_ONLY)}
+        from fast_dash.dynamic import COMMON_PROPS, component_type_info
+
+        if component_type is not None:
+            try:
+                info = component_type_info(component_type)
+            except ValueError as e:
+                return {"ok": False, "error": str(e)}
+            return {**info, "display_only": component_type in _DISPLAY_ONLY}
+        types = _component_types()
+        return {"types": types, "display_only": sorted(_DISPLAY_ONLY),
+                "common_props": {t: component_type_info(t)["common_props"]
+                                 for t in types if t in COMMON_PROPS},
+                "spec_keys": _SPEC_KEYS_INFO}
 
     @mcp_enabled(name="describe_app", expose_docstring=True)
     @_structured_errors
@@ -1903,15 +2830,23 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         ``current_value`` — including values you set via ``set_input`` /
         ``set_inputs``. Each output reports its ``id``, the component ``tag`` it
         renders into, its JSON ``type`` and ``label``, so you can see what a run
-        will produce without having to run it. (The native ``dash://components``
+        will produce without having to run it. After a run, each output also
+        has the ``current_value`` it produced. A large one (a table, a figure)
+        is summarized, marked ``current_value_summarized: true``, and its
+        ``history_index`` gets it in full from ``get_invocation``. (The native ``dash://components``
         resource lists ids and Dash *widget* types only, and
         ``get_dash_component`` reflects the browser, not the agent's mirror, so
         neither shows agent-set values headlessly.)
+
+        On a DynamicDash app with no form yet, ``inputs`` is empty and
+        ``next_step`` says to call ``set_form``; ``placeholder`` carries any
+        hint the app shows people in place of the form.
         """
         snapshot = dict(state.inputs)
         # The same contract the validators enforce — static signature, or the
         # form an agent built with set_form (#144).
         inputs = _input_contract(fd, snapshot, state)
+        no_form = not inputs and _is_dynamic(fd)
         seen = {e["id"] for e in inputs}
         # Any extra mirror keys not in the contract (defensive; also the only
         # thing to report on a DynamicDash app with no form built yet). These
@@ -1925,7 +2860,7 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
                 entry["current_value"] = _jsonify_for_mcp(_redact(entry, v))
                 inputs.append(entry)
 
-        return {
+        out = {
             "title": getattr(fd, "title", None) or "",
             "doc": (getattr(fd.callback_fn, "__doc__", "") or "").strip(),
             "inputs": inputs,
@@ -1933,18 +2868,44 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
             # calling invoke() to find out (#152).
             "outputs": _describe_outputs(fd, state),
         }
+        if no_form:
+            # A cold DynamicDash: inputs is [] and the browser shows the
+            # placeholder, but nothing told an agent to build the form (#446).
+            out["next_step"] = _NO_FORM_NEXT_STEP
+            text = _form_display_text(state)
+            if text:
+                out["placeholder"] = text
+        return out
 
     # Mount the MCP routes on the Dash app (same port). Swap Dash's "stateless,
     # does NOT update the browser" handshake instructions for ours first (#173).
     _override_mcp_instructions()
     _patch_get_dash_component()             # #297
     _patch_tool_images()                    # #312
+    _patch_remote_client_warning()          # #363
+    auth = getattr(fd, "_mcp_auth", None)
+    if not getattr(fd, "_backend", None):
+        _install_flask_mcp_auth(fd, mcp_path)           # #427
     enable_mcp_server(fd.app, mcp_path)
 
     # On an ASGI backend, work around an upstream Dash 4.3 bug that breaks the
-    # /mcp route (see _install_asgi_mcp_request_context).
+    # /mcp route (see _install_asgi_mcp_request_context). It also streams
+    # invoke's progress there, and checks mcp_auth; on Flask request hooks do
+    # (#371, #427).
     if getattr(fd, "_backend", None):
-        _install_asgi_mcp_request_context(fd.app.server, mcp_path)
+        _require_guard(_install_asgi_mcp_request_context(
+            fd.app.server, mcp_path, progress=True, auth=auth), auth)
+    else:
+        _install_flask_progress_stream(fd, mcp_path)
+
+
+def _require_guard(installed, auth) -> None:
+    """Fail closed: mcp_auth set but the ASGI guard could not be installed."""
+    if auth is not None and not installed:
+        raise RuntimeError(
+            "mcp_auth is set but the /mcp auth middleware could not be "
+            "installed on this backend; refusing to serve /mcp unauthenticated."
+        )
 
 
 _FASTDASH_MCP_INSTRUCTIONS = (
@@ -1961,7 +2922,9 @@ _FASTDASH_MCP_INSTRUCTIONS = (
     "output renders in the browser and the result is returned to you. An "
     "image output (a PIL image or matplotlib figure) also comes back as an "
     "image content block after the JSON, so you can see what the user sees.\n"
-    "  - set_form(specs) -- DynamicDash only: build the input form at runtime.\n\n"
+    "  - set_form(specs) -- DynamicDash only: build the input form at runtime. "
+    "Each spec is {name, type, label?, value?, props?}; "
+    "list_component_types() gives the types and their props.\n\n"
     "Values are validated against the contract describe_app() advertises, so you "
     "cannot set something the UI itself could not produce."
 )
@@ -1975,19 +2938,22 @@ _PENDING_IMAGES = contextvars.ContextVar("fastdash_pending_images", default=None
 
 def _attach_images(raw: dict, outputs: dict) -> None:
     """Queue each image output as an image block and point its JSON entry at it."""
-    from fast_dash.utils import _image_for_mcp
+    from fast_dash.utils import _image_for_mcp_detail
 
     pending = _PENDING_IMAGES.get()
     if pending is None:
         return                   # not inside a patched tool call: JSON only
     for cid, value in raw.items():
-        img = _image_for_mcp(value)
-        if img is None:
+        found = _image_for_mcp_detail(value)
+        if found is None:
             continue
-        pending.append((cid, *img))
+        b64, mime, note = found
+        if b64 is not None:
+            pending.append((cid, b64, mime))
+        # Always say what happened: attached, downscaled, or why not (#483).
         entry = outputs.get(cid)
         if isinstance(entry, dict):
-            outputs[cid] = {**entry, "image": "attached as an image content block"}
+            outputs[cid] = {**entry, "image": note or "attached as an image content block"}
 
 
 def _patch_tool_images() -> None:
@@ -2106,7 +3072,8 @@ def _override_mcp_instructions() -> None:
         pass
 
 
-def _install_asgi_mcp_request_context(server, mcp_path: str) -> None:
+def _install_asgi_mcp_request_context(server, mcp_path: str, progress: bool = False,
+                                      auth=None) -> bool:
     """Make Dash's native ``/mcp`` route work on the FastAPI/Quart backend.
 
     Dash 4.3's ``DashMiddleware`` only sets the per-request context (and the
@@ -2127,9 +3094,18 @@ def _install_asgi_mcp_request_context(server, mcp_path: str) -> None:
         )
         from starlette.requests import Request  # type: ignore[import-not-found]
     except Exception:
-        return
+        return False
 
     suffix = "/" + mcp_path.strip("/")
+    denied = _unauthorized_body(auth) if auth is not None else b""
+
+    async def _refuse(send):
+        await send({"type": "http.response.start", "status": 401, "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(denied)).encode()),
+            (b"www-authenticate", _WWW_AUTHENTICATE.encode()),
+        ]})
+        await send({"type": "http.response.body", "body": denied})
 
     def _replay(body, receive):
         sent = False
@@ -2151,6 +3127,13 @@ def _install_asgi_mcp_request_context(server, mcp_path: str) -> None:
                 "path", ""
             ).rstrip("/").endswith(suffix):
                 request = Request(scope, receive=receive)
+                # Check credentials before reading the body or running any
+                # tool (#427).
+                if auth is not None and scope.get("method") != "OPTIONS" and not (
+                    _auth_allows(auth, request, request.headers.get("authorization"))
+                ):
+                    await _refuse(send)
+                    return
                 body = await request.body()
                 try:
                     ct = request.headers.get("content-type", "")
@@ -2160,18 +3143,72 @@ def _install_asgi_mcp_request_context(server, mcp_path: str) -> None:
                 except Exception:
                     request.state.json_body = None
                 token = set_current_request(request)
+                run = None
                 try:
+                    if progress:
+                        _handle_cancel_notification(request.state.json_body)
+                    stream_token = (
+                        _wants_progress(request.headers.get("accept"),
+                                        request.state.json_body)
+                        if progress else None
+                    )
+                    if stream_token is not None:
+                        # invoke with a progressToken: stream its frames (#371).
+                        await _asgi_progress_stream(
+                            request, stream_token, scope, receive, send)
+                        return
+                    rid = (_invoke_request_id(request.state.json_body)
+                           if progress else None)
+                    if rid is not None:
+                        # A plain invoke: let a cancel reach it (#420).
+                        run = (rid, _register_run(rid))
+                        _CANCEL.set(run[1])
                     # Replay the body we just read. Dash 4.5 reads it again in
                     # its own middleware (it now treats /mcp as a Dash route);
                     # handing it the drained stream left that read waiting
                     # forever, so every POST /mcp hung (#313).
                     await self.app(scope, _replay(body, receive), send)
                 finally:
+                    if run is not None:
+                        _unregister_run(*run)
                     reset_current_request(token)
             else:
                 await self.app(scope, receive, send)
 
     server.add_middleware(_MCPRequestContext)
+    return True
+
+
+async def _asgi_progress_stream(request, token, scope, receive, send):
+    """The ASGI side of _install_flask_progress_stream (#371)."""
+    import asyncio
+
+    from starlette.responses import StreamingResponse  # type: ignore[import-not-found]
+
+    _warn_on_remote_client()
+    events = _start_progress_run(request.state.json_body, token)
+
+    async def body():
+        done = False
+        try:
+            while True:
+                item = await asyncio.to_thread(events.get)
+                if isinstance(item, tuple) and item[0] is _STREAM_DONE:
+                    done = True
+                    yield _sse(item[1])
+                    return
+                yield _sse(item)
+        finally:
+            # The client went away mid-run: stop at the next yield (#420).
+            if not done and events.cancel is not None:
+                events.cancel.set()
+
+    headers = {"Cache-Control": "no-cache, no-transform"}
+    session = request.headers.get("mcp-session-id")
+    if session:
+        headers["Mcp-Session-Id"] = session
+    await StreamingResponse(body(), media_type="text/event-stream",
+                            headers=headers)(scope, receive, send)
 
 
 # --------------------------------------------------------------------------- #
@@ -2197,61 +3234,55 @@ class MCPToolResult(dict):
         ]
 
 
-class MCPTestClient:
-    """Call an app's MCP tools in-process and synchronously, for tests.
+class _ToolClient:
+    """The synchronous tool-method surface shared by both MCP clients.
 
-    Every call is a JSON-RPC POST to the app's real ``/mcp`` route, so a test
-    gets the validation, masking, history and errors an agent gets over HTTP,
-    with no server, port or ``asyncio``. Each tool is a method taking the
-    tool's arguments, positionally or by name, and returning its JSON::
-
-        client = app.mcp_test_client()
-        client.set_input("n", 5)
-        result = client.invoke()          # {"ok": True, "outputs": {...}, ...}
-
-    Get one from ``app.mcp_test_client()`` on an app built with
-    ``mcp_server=True``. Dash's MCP tool registry is process-wide, so the
-    one-MCP-app-per-process rule still holds.
+    A subclass supplies ``_post(body, on_line=None) -> (status, content_type,
+    data)`` (one JSON-RPC POST to ``/mcp``; for an event-stream answer it calls
+    ``on_line`` with each line, live when it can) and calls ``_start()``; this
+    does the rest.
     """
 
-    def __init__(self, fd):
-        if not getattr(fd, "mcp_server_enabled", False):
-            raise RuntimeError(
-                "mcp_test_client() needs an app built with mcp_server=True."
-            )
-        self._fd = fd
+    _client_name = "fast_dash.MCPTestClient"
+
+    def _start(self):
         self._next_id = 0
-        self._headers = {
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-        }
-        if not getattr(fd, "_backend", None):
-            self._http = fd.app.server.test_client()
         init = self._rpc("initialize", {
             "protocolVersion": "2025-06-18",
             "capabilities": {},
-            "clientInfo": {"name": "fast_dash.MCPTestClient", "version": "1"},
+            "clientInfo": {"name": self._client_name, "version": "1"},
         })
         self.server_info = init.get("serverInfo")
+        self._initialized(init)
         self._schemas = {
             t["name"]: list((t.get("inputSchema") or {}).get("properties") or {})
             for t in self._rpc("tools/list").get("tools", [])
         }
+
+    def _initialized(self, init):
+        """Hook run after ``initialize`` answers."""
 
     @property
     def tools(self):
         """The names of the tools the app serves."""
         return list(self._schemas)
 
-    def call(self, name, *args, **arguments):
-        """Call tool ``name`` and return its JSON result."""
+    def call(self, name, *args, on_progress=None, **arguments):
+        """Call tool ``name`` and return its JSON result.
+
+        ``on_progress`` (``invoke`` only) is called with each frame's text as a
+        ``yield``-ing callback produces it (#371).
+        """
         params = self._schemas.get(name)
         if params is None:
             raise MCPError(f"no tool named {name!r}; the app serves {self.tools}")
         if len(args) > len(params):
             raise TypeError(f"{name}() takes at most {len(params)} arguments")
         arguments.update(zip(params, args))
-        result = self._rpc("tools/call", {"name": name, "arguments": arguments})
+        call = {"name": name, "arguments": arguments}
+        if on_progress is not None:
+            call["_meta"] = {"progressToken": f"fastdash-{self._next_id + 1}"}
+        result = self._rpc("tools/call", call, on_progress=on_progress)
         content = result.get("content") or []
         text = " ".join(b.get("text", "") for b in content if b.get("type") == "text")
         if result.get("isError"):
@@ -2268,6 +3299,60 @@ class MCPTestClient:
             payload = {"result": payload}
         return MCPToolResult(payload, content)
 
+    @property
+    def resources(self):
+        """The URIs of the resources the app serves, e.g. ``dash://layout`` (#436).
+
+        Fetched on first use, then kept, like ``tools``.
+        """
+        cached = self.__dict__.get("_resource_uris")
+        if cached is None:
+            listed = self._rpc("resources/list").get("resources", [])
+            cached = self._resource_uris = [r["uri"] for r in listed if "uri" in r]
+        return list(cached)
+
+    def read_resource(self, uri):
+        """Read resource ``uri`` and return its content (#436).
+
+        A JSON resource comes back parsed (``dash://layout`` is a dict,
+        ``dash://components`` a list), other text as ``str`` and binary as
+        ``bytes``. A resource with several parts returns a list of them.
+        """
+        try:
+            result = self._rpc("resources/read", {"uri": uri})
+        except MCPError as exc:
+            try:
+                served = self.resources
+            except MCPError:
+                raise exc from None
+            if uri not in served:
+                raise MCPError(
+                    f"no resource {uri!r}; the app serves {served}") from None
+            raise
+        parts = []
+        for part in result.get("contents") or []:
+            if "text" in part:
+                text = part["text"]
+                if "json" in (part.get("mimeType") or ""):
+                    try:
+                        text = json.loads(text)
+                    except ValueError:
+                        pass
+                parts.append(text)
+            elif "blob" in part:
+                parts.append(base64.b64decode(part["blob"]))
+        if not parts:
+            raise MCPError(f"resource {uri!r} came back empty")
+        return parts[0] if len(parts) == 1 else parts
+
+    def layout(self):
+        """The app's component tree: the ``dash://layout`` resource (#436)."""
+        return self.read_resource("dash://layout")
+
+    def components(self):
+        """Every component with an id and its Dash type: ``dash://components`` (#436)."""
+        return self.read_resource("dash://components")
+
     def __getattr__(self, name):
         if not name.startswith("_") and name in self.__dict__.get("_schemas", {}):
             return functools.partial(self.call, name)
@@ -2276,32 +3361,135 @@ class MCPTestClient:
     def __dir__(self):
         return sorted(set(super().__dir__()) | set(self._schemas))
 
+    def close(self):
+        """Release the connection. Nothing to do in-process."""
+
     def __enter__(self):
         return self
 
     def __exit__(self, *exc):
+        self.close()
         return False
 
-    def _rpc(self, method, params=None):
+    def _status_error(self, status, data):
+        return f"POST /mcp answered {status}: {data[:200]!r}"
+
+    def _rpc(self, method, params=None, on_progress=None):
         self._next_id += 1
+        request_id = self._next_id
         body = json.dumps({
-            "jsonrpc": "2.0", "id": self._next_id,
+            "jsonrpc": "2.0", "id": request_id,
             "method": method, "params": params or {},
         }).encode()
+        found = []
+
+        def on_line(line):
+            if isinstance(line, bytes):
+                line = line.decode("utf-8")
+            if not line.startswith("data:"):
+                return
+            try:
+                event = json.loads(line[5:].strip())
+            except ValueError:
+                return
+            if not isinstance(event, dict):
+                return
+            if event.get("method") == "notifications/progress":
+                if on_progress is not None:
+                    on_progress((event.get("params") or {}).get("message"))
+                return
+            # A stream can carry notifications first; the answer has our id.
+            if not found or event.get("id") == request_id:
+                found[:] = [event]
+
+        status, content_type, data = self._post(body, on_line)
+        if status != 200:
+            raise MCPError(self._status_error(status, data))
+        if "text/event-stream" in content_type:
+            message = found[0] if found else {}
+        else:
+            message = json.loads(data.decode("utf-8"))
+        if "error" in message:
+            raise MCPError(message["error"].get("message", message["error"]))
+        return message.get("result") or {}
+
+
+class MCPTestClient(_ToolClient):
+    """Call an app's MCP tools in-process and synchronously, for tests.
+
+    Every call is a JSON-RPC POST to the app's real ``/mcp`` route, so a test
+    gets the validation, masking, history and errors an agent gets over HTTP,
+    with no server, port or ``asyncio``. Each tool is a method taking the
+    tool's arguments, positionally or by name, and returning its JSON::
+
+        client = app.mcp_test_client()
+        client.set_input("n", 5)
+        result = client.invoke()          # {"ok": True, "outputs": {...}, ...}
+
+    Get one from ``app.mcp_test_client()`` on an app built with
+    ``mcp_server=True``. Dash's MCP tool registry is process-wide, so only one
+    MCP-enabled app may exist at a time. Closing the app's last open test
+    client (``close()``, or leaving a ``with`` block) releases the app, so the
+    next test can build its own (#457). To drive an app running in another
+    process, use ``fast_dash.connect(url)``: same methods, real HTTP.
+    """
+
+    def __init__(self, fd, headers=None):
+        if not getattr(fd, "mcp_server_enabled", False):
+            raise RuntimeError(
+                "mcp_test_client() needs an app built with mcp_server=True."
+            )
+        if getattr(fd, "_mcp_released", False):
+            raise RuntimeError(
+                "This app's MCP surface was released when its last "
+                "mcp_test_client() closed. Build a new app for a new client."
+            )
+        self._closed = False
+        self._fd = fd
+        fd._mcp_open_clients = getattr(fd, "_mcp_open_clients", 0) + 1
+        self._headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        # An app with token mcp_auth: send its first token, so tests run as an
+        # authorized agent. ``headers=`` overrides (e.g. to test a refusal).
+        auth = getattr(fd, "_mcp_auth", None)
+        if isinstance(auth, tuple):
+            self._headers["Authorization"] = f"Bearer {auth[0]}"
+        self._headers.update(headers or {})
+        if not getattr(fd, "_backend", None):
+            self._http = fd.app.server.test_client()
+        try:
+            self._start()
+        except BaseException:
+            # A client that never connected (e.g. a refused token) only
+            # gives back its count; it doesn't release the app.
+            self._closed = True
+            fd._mcp_open_clients -= 1
+            raise
+
+    def close(self):
+        """Close this client. Closing the app's last open test client
+        releases the app's MCP surface, so another app can be built with
+        ``mcp_server=True`` in this process (#457). Safe to call twice."""
+        if self._closed:
+            return
+        self._closed = True
+        fd = self._fd
+        fd._mcp_open_clients = max(getattr(fd, "_mcp_open_clients", 1) - 1, 0)
+        if not fd._mcp_open_clients:
+            _release_mcp(fd)
+
+    def _post(self, body, on_line=None):
         status, content_type, data = (
             self._post_asgi(body) if getattr(self._fd, "_backend", None)
             else self._post_wsgi(body)
         )
-        if status != 200:
-            raise MCPError(f"POST /mcp answered {status}: {data[:200]!r}")
-        text = data.decode("utf-8")
-        if "text/event-stream" in content_type:
-            events = [ln[5:].strip() for ln in text.splitlines() if ln.startswith("data:")]
-            text = events[-1] if events else "{}"
-        message = json.loads(text)
-        if "error" in message:
-            raise MCPError(message["error"].get("message", message["error"]))
-        return message.get("result") or {}
+        # In-process, the whole answer is here at once; replay its lines.
+        if on_line is not None and "text/event-stream" in content_type:
+            for line in data.decode("utf-8").splitlines():
+                on_line(line)
+        return status, content_type, data
 
     def _post_wsgi(self, body):
         r = self._http.post("/mcp", data=body, headers=self._headers)
@@ -2344,3 +3532,346 @@ class MCPTestClient:
         content_type = dict(start.get("headers") or []).get(b"content-type", b"").decode()
         data = b"".join(m.get("body", b"") for m in messages if m["type"] == "http.response.body")
         return start["status"], content_type, data
+
+
+class _RequestTimeout(Exception):
+    """A POST to /mcp hit the client's timeout."""
+
+
+class MCPClient(_ToolClient):
+    """Drive a running app's MCP tools from Python, synchronously (#354).
+
+    The same methods as ``app.mcp_test_client()``, over real HTTP to an app in
+    another process, container or machine. Plain JSON-RPC over streamable HTTP
+    with the standard library: no ``asyncio`` and no ``mcp`` package::
+
+        from fast_dash import connect
+
+        with connect("http://127.0.0.1:8080/mcp") as app:
+            app.describe_app()["inputs"]
+            app.invoke(inputs={"n": 12})["outputs"]
+
+    ``url`` is the app's ``/mcp`` endpoint; a bare root URL gets ``/mcp``
+    added. ``headers`` are sent with every request (for example an
+    ``Authorization`` header for a proxy in front of the app).
+    """
+
+    _client_name = "fast_dash.MCPClient"
+
+    def __init__(self, url, *, timeout=30.0, headers=None):
+        import urllib.parse
+
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            raise ValueError(f"connect() needs an http(s) URL, got {url!r}")
+        if parts.path in ("", "/"):
+            parts = parts._replace(path="/mcp")
+        self.url = urllib.parse.urlunsplit(parts)
+        self.timeout = timeout
+        self._headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            **(headers or {}),
+        }
+        self._session_id = None
+        self._start()
+
+    def __repr__(self):
+        return f"MCPClient({self.url!r})"
+
+    def _initialized(self, init):
+        version = init.get("protocolVersion")
+        if version:
+            self._headers["MCP-Protocol-Version"] = version
+        body = json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode()
+        self._post(body)              # 202 Accepted; nothing to read
+
+    def _request(self, method, body=None, on_line=None):
+        import urllib.error
+        import urllib.request
+
+        headers = dict(self._headers)
+        if self._session_id:
+            headers["Mcp-Session-Id"] = self._session_id
+        req = urllib.request.Request(self.url, data=body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                status, rheaders = r.status, r.headers
+                if on_line is not None and "text/event-stream" in (
+                        r.headers.get("Content-Type") or ""):
+                    # Read the stream as it arrives, so progress is live (#371).
+                    chunks = []
+                    for raw in r:
+                        chunks.append(raw)
+                        on_line(raw.decode("utf-8").rstrip("\r\n"))
+                    data = b"".join(chunks)
+                else:
+                    data = r.read()
+        except urllib.error.HTTPError as e:
+            status, rheaders, data = e.code, e.headers, e.read()
+        except (urllib.error.URLError, OSError) as e:
+            reason = getattr(e, "reason", e)
+            if isinstance(reason, TimeoutError) and body is not None:
+                raise _RequestTimeout() from None
+            raise MCPError(f"could not reach {self.url}: {reason}. Is the app running?") from None
+        session = rheaders.get("Mcp-Session-Id") if rheaders is not None else None
+        if session:
+            self._session_id = session
+        content_type = (rheaders.get("Content-Type") if rheaders is not None else "") or ""
+        return status, content_type, data
+
+    def _rpc(self, method, params=None, on_progress=None):
+        try:
+            return super()._rpc(method, params, on_progress)
+        except _RequestTimeout:
+            request_id = self._next_id
+        # Tell the server, so a yield-ing invoke stops instead of running on
+        # for nobody (#420).
+        cancel = json.dumps({
+            "jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": request_id,
+                       "reason": f"client timeout after {self.timeout}s"},
+        }).encode()
+        try:
+            self._request("POST", cancel)
+        except (MCPError, _RequestTimeout):
+            pass
+        raise MCPError(
+            f"{self.url} did not answer within {self.timeout}s; asked the server "
+            "to cancel the call. A yield-ing callback stops at its next yield; "
+            "pass a larger timeout= for long runs."
+        )
+
+    def _post(self, body, on_line=None):
+        status, content_type, data = self._request("POST", body, on_line)
+        if status == 200 and "text/html" in content_type:
+            raise MCPError(
+                f"{self.url} returned a web page, not MCP. Was the app built with "
+                "mcp_server=True, and is the path /mcp?"
+            )
+        return status, content_type, data
+
+    def _status_error(self, status, data):
+        if status == 404 and self._session_id:
+            return (f"{self.url} answered 404: the MCP session ended (did the app "
+                    "restart?). Connect again.")
+        if status in (404, 405):
+            return (f"{self.url} answered {status}: nothing is mounted there. Was the app "
+                    "built with mcp_server=True, and is the path /mcp?")
+        if status in (401, 403):
+            return (f"{self.url} answered {status}: the server refused the request. "
+                    "Pass the credentials it needs with headers={...}.")
+        return f"{self.url} answered HTTP {status}: {data[:200]!r}"
+
+    def close(self):
+        """End the MCP session on the server. Safe to call twice."""
+        if self._session_id:
+            try:
+                self._request("DELETE")
+            except MCPError:
+                pass
+            self._session_id = None
+
+
+def connect(url, *, timeout=30.0, headers=None):
+    """Connect to a running Fast Dash app's MCP endpoint; see ``MCPClient``.
+
+    Returns a synchronous client whose methods are the app's tools::
+
+        with fast_dash.connect("http://127.0.0.1:8080/mcp") as app:
+            app.invoke(inputs={"n": 12})
+    """
+    return MCPClient(url, timeout=timeout, headers=headers)
+
+
+class AsyncMCPClient:
+    """Drive a running app's MCP tools from ``asyncio`` code (#442).
+
+    The async twin of :class:`MCPClient`: the same methods, as coroutines, so
+    a script written for ``connect()`` ports by adding ``await``::
+
+        from fast_dash import aconnect
+
+        async with aconnect("http://127.0.0.1:8080/mcp") as app:
+            await app.describe_app()
+            await app.invoke(inputs={"n": 12}, on_progress=print)
+
+    Each call runs :class:`MCPClient` in a worker thread, so the event loop
+    keeps running while the app answers, and the version-independent
+    transport is the one ``connect()`` uses (no ``mcp`` package). Calls on one
+    client run one at a time; open a second client to run two at once.
+    """
+
+    def __init__(self, url, *, timeout=30.0, headers=None):
+        self._args = (url, timeout, headers)
+        self._sync = None
+        self._lock = None
+        self._resource_uris = None
+
+    def __repr__(self):
+        url = self._sync.url if self._sync else self._args[0]
+        return f"AsyncMCPClient({url!r})"
+
+    async def _connect(self):
+        if self._sync is None:
+            import asyncio
+            url, timeout, headers = self._args
+            self._lock = asyncio.Lock()
+            self._sync = await asyncio.to_thread(
+                MCPClient, url, timeout=timeout, headers=headers)
+            try:
+                self._resource_uris = await asyncio.to_thread(
+                    lambda: self._sync.resources)
+            except MCPError:
+                self._resource_uris = None
+        return self
+
+    def __await__(self):
+        return self._connect().__await__()
+
+    async def __aenter__(self):
+        return await self._connect()
+
+    async def __aexit__(self, *exc):
+        await self.aclose()
+        return False
+
+    def _client(self):
+        if self._sync is None:
+            raise MCPError("not connected: use `async with aconnect(url) as app` "
+                           "or `app = await aconnect(url)`")
+        return self._sync
+
+    @property
+    def url(self):
+        return self._client().url
+
+    @property
+    def server_info(self):
+        return self._client().server_info
+
+    @property
+    def tools(self):
+        """The names of the tools the app serves."""
+        return self._client().tools
+
+    @property
+    def resources(self):
+        """The URIs of the resources the app serves (read at connect)."""
+        if self._resource_uris is None:
+            raise MCPError("the app did not list its resources")
+        return list(self._resource_uris)
+
+    async def _run(self, fn, cancellable=False):
+        """Run ``fn()``, a call on the sync client, in a thread, one at a time.
+
+        If the awaiting task is cancelled, the server is asked to cancel the
+        tool call (as on a timeout, #420), and the lock is held until the
+        thread is done, so the next call can't overlap it.
+        """
+        import asyncio
+        sync = self._client()
+        await self._lock.acquire()
+        # Under the lock, the next request id is this call's own.
+        cancel_id = sync._next_id + 1 if cancellable else None
+        task = asyncio.ensure_future(asyncio.to_thread(fn))
+        task.add_done_callback(lambda _t: self._lock.release())
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            if cancel_id is not None and not task.done():
+                body = json.dumps({
+                    "jsonrpc": "2.0", "method": "notifications/cancelled",
+                    "params": {"requestId": cancel_id,
+                               "reason": "client task cancelled"},
+                }).encode()
+                try:
+                    await asyncio.to_thread(sync._request, "POST", body)
+                except Exception:          # best effort
+                    pass
+            raise
+
+    async def call(self, name, *args, on_progress=None, **arguments):
+        """Call tool ``name`` and return its JSON result.
+
+        ``on_progress`` (``invoke`` only) gets each frame's text, in order, on
+        the event loop; it may be a plain function or a coroutine function.
+        All frames are delivered before the call returns.
+        """
+        import asyncio
+        sync = self._client()
+        if on_progress is None:
+            return await self._run(
+                functools.partial(sync.call, name, *args, **arguments),
+                cancellable=True)
+
+        loop = asyncio.get_running_loop()
+        frames = asyncio.Queue()
+        done = object()
+
+        async def deliver():
+            while True:
+                message = await frames.get()
+                if message is done:
+                    return
+                out = on_progress(message)
+                if asyncio.iscoroutine(out) or isinstance(out, asyncio.Future):
+                    await out
+
+        consumer = asyncio.ensure_future(deliver())
+        try:
+            result = await self._run(functools.partial(
+                sync.call, name, *args,
+                on_progress=lambda m: loop.call_soon_threadsafe(frames.put_nowait, m),
+                **arguments), cancellable=True)
+        except BaseException:
+            consumer.cancel()
+            raise
+        # The thread's last frames are queued before its result is: drain them.
+        frames.put_nowait(done)
+        await consumer
+        return result
+
+    async def read_resource(self, uri):
+        """Read resource ``uri``; see :meth:`MCPClient.read_resource`."""
+        return await self._run(functools.partial(self._client().read_resource, uri))
+
+    async def layout(self):
+        """The app's component tree: the ``dash://layout`` resource."""
+        return await self.read_resource("dash://layout")
+
+    async def components(self):
+        """Every component with an id and its Dash type: ``dash://components``."""
+        return await self.read_resource("dash://components")
+
+    def __getattr__(self, name):
+        sync = self.__dict__.get("_sync")
+        if (not name.startswith("_") and sync is not None
+                and name in sync.__dict__.get("_schemas", {})):
+            return functools.partial(self.call, name)
+        raise AttributeError(name)
+
+    def __dir__(self):
+        sync = self.__dict__.get("_sync")
+        names = set(sync._schemas) if sync is not None else set()
+        return sorted(set(super().__dir__()) | names)
+
+    async def aclose(self):
+        """End the MCP session on the server. Safe to call twice."""
+        if self._sync is not None:
+            import asyncio
+            async with self._lock:
+                await asyncio.to_thread(self._sync.close)
+
+
+def aconnect(url, *, timeout=30.0, headers=None):
+    """Connect to a running app's MCP endpoint from async code (#442).
+
+    Returns an :class:`AsyncMCPClient`; use it as ``async with aconnect(url)
+    as app:`` or ``app = await aconnect(url)`` (then ``await app.aclose()``)::
+
+        async with fast_dash.aconnect("http://127.0.0.1:8080/mcp") as app:
+            await app.invoke(inputs={"n": 12})
+    """
+    return AsyncMCPClient(url, timeout=timeout, headers=headers)

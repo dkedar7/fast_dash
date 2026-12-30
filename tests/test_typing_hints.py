@@ -379,3 +379,17 @@ def test_bool_renders_the_switch_its_tag_names():
     assert type(Switch.component).__name__ == "Switch"
     tags = [i["tag"] for i in app.mcp_test_client().describe_app()["inputs"]]
     assert tags == ["Switch", "Switch"]
+
+
+def test_annotated_range_slider_shows_value_and_ends():
+    """#468: an Annotated range slider reads without a hover, like `= range()`."""
+    from typing import Annotated
+
+    def f(a: Annotated[int, range(0, 101)] = 30) -> str:
+        return str(a)
+
+    app = FastDash(callback_fn=f)
+    comp = app.inputs_with_ids[0]
+    assert comp.labelAlwaysOn is True
+    assert comp.value == 30
+    assert [m["label"] for m in comp.marks] == ["0", "100"]

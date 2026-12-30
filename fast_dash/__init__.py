@@ -2,7 +2,7 @@
 
 __author__ = """Kedar Dabhadkar"""
 __email__ = "kedar@fastdash.app"
-__version__ = "0.7.14"
+__version__ = "0.7.53"
 
 from fast_dash.Components import (
     Graph,
@@ -29,7 +29,6 @@ from fast_dash.Components import (
     PIL,
     Chat,
     Download,
-    Table
 )
 import dash
 from dash import Output, Input, State, callback, no_update
@@ -37,6 +36,7 @@ from fast_dash.fast_dash import FastDash, fastdash, update, notify
 from fast_dash.utils import Fastify, depends_on, from_step
 from fast_dash.agent_tools_config import RunPython
 from fast_dash.dynamic import DynamicDash, render_spec, COMPONENT_REGISTRY
+from fast_dash.mcp import AsyncMCPClient, MCPClient, aconnect, connect
 from fast_dash.chat import (
     ChatContext,
     canvas_tool_specs,
@@ -56,6 +56,9 @@ _LAZY_AGENT_EXPORTS = ("agent_toolkit", "FastDashMiddleware", "app_prompt")
 
 
 def __getattr__(name):
+    if name == "Table":                 # built on first use (#460)
+        from fast_dash.Components import _table
+        return _table()
     if name in _LAZY_AGENT_EXPORTS:
         from fast_dash import agent_tools
         return getattr(agent_tools, name)
@@ -105,4 +108,8 @@ __all__ = [
     "DynamicDash",
     "render_spec",
     "COMPONENT_REGISTRY",
+    "connect",
+    "aconnect",
+    "MCPClient",
+    "AsyncMCPClient",
 ]

@@ -27,6 +27,9 @@ import urllib.request
 
 SUBMIT = ("submit_inputs", "n_clicks")
 
+_DEPLOY_FIX = ("deploy with backend='fastapi' and uvicorn, or run gunicorn with a single "
+               "gevent worker, -k gevent (see the deployment guide, 'Streaming and chat apps').")
+
 
 class CheckFailed(Exception):
     """A step failed; the message says which and the likely cause."""
@@ -109,6 +112,23 @@ def _payload(cb, layout_props, socket_id=None):
     }
 
 
+def _raise_app_error(response):
+    """Raise the app's own error if the Run ended in its red notification.
+
+    Otherwise a callback that raised, or a required input left empty, would be
+    reported as a streaming problem.
+    """
+    if isinstance(response, dict):
+        if response.get("id") == "show-notify" and response.get("color") == "red":
+            said = ": ".join(str(response[k]) for k in ("title", "message")
+                             if isinstance(response.get(k), str))
+            raise CheckFailed(f"the Run itself failed, so streaming wasn't checked. The app said: {said}")
+        response = list(response.values())
+    if isinstance(response, list):
+        for item in response:
+            _raise_app_error(item)
+
+
 # --- the two transports -------------------------------------------------------
 
 
@@ -148,7 +168,7 @@ def _check_socketio(base, cb, layout_props, timeout, report, step):
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 status = r.status
-                r.read()
+                answer = r.read()
         except urllib.error.HTTPError as e:
             raise CheckFailed(f"the Run request failed with HTTP {e.code}: "
                               f"{e.read()[:200].decode('utf-8', 'replace')}") from None
@@ -157,6 +177,10 @@ def _check_socketio(base, cb, layout_props, timeout, report, step):
         time.sleep(0.3)
     finally:
         sio.disconnect()
+    try:
+        _raise_app_error(json.loads(answer))
+    except ValueError:                    # an empty 204: nothing to report
+        pass
     step("run", f"Run returned HTTP {status} after {done:g}s")
     return frames, done
 
@@ -207,6 +231,7 @@ def _check_native(base, cb, layout_props, timeout, report, step):
                     p = m.get("payload") or {}
                     if isinstance(p, dict) and p.get("status") == "error":
                         raise CheckFailed(f"the Run failed on the server: {p.get('message')}")
+                    _raise_app_error(p)
                     step("run", f"Run returned after {done:g}s")
                     return frames, done
 
@@ -238,6 +263,7 @@ def _check(url, timeout, report):
                           "WebSocket channel. Build it with stream=True.")
     layout_props = _walk(_get_json(urllib.parse.urljoin(base, "_dash-layout"), timeout), {})
 
+    report["reached"] = True          # the app answers; what follows is the wire
     run = _check_native if native else _check_socketio
     frames, done = run(base, cb, layout_props, timeout, report, step)
     early = [f for f in frames if f["t"] < done]
@@ -246,8 +272,7 @@ def _check(url, timeout, report):
     if not early:
         hint = (
             "Under gunicorn's default sync worker the server can't push while the "
-            "callback runs: deploy with backend='fastapi' and uvicorn, or a single "
-            "eventlet/gevent worker (see the deployment guide, 'Streaming and chat apps')."
+            "callback runs: " + _DEPLOY_FIX
             if not native else
             "Check that the callback yields (or calls update()) before it returns."
         )
@@ -280,15 +305,16 @@ def check_stream(url, timeout=30.0):
     t.join(timeout + 2)
     if t.is_alive():
         result["error"] = f"no answer within {timeout:g}s"
-        if any(s["step"] == "transport" for s in report["steps"]):
-            # Connected, then the Run never came back: the server can't serve
+        if report.get("reached"):
+            # The app answered plain requests, then hung: the server can't serve
             # the socket and the Run at once, as under a single sync worker.
             result["error"] += (
-                ": the Run never returned while the socket was open. A single "
-                "sync worker can't serve both; deploy with backend='fastapi' and "
-                "uvicorn, or a single eventlet/gevent worker (see the deployment "
-                "guide, 'Streaming and chat apps')."
+                ": the Run never returned while the socket was open. If the function "
+                "itself is slower than that, raise --timeout. Otherwise the server "
+                "can't serve both at once, as with gunicorn's default sync worker: "
+                + _DEPLOY_FIX
             )
+    report.pop("reached", None)
     if result.get("ok"):
         report["ok"] = True
         return True, report

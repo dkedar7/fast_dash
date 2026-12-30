@@ -797,7 +797,8 @@ def test_fdco018_output_is_pandas(dash_duo):
     "When the output hint type is a Chat Fast component"
 
     import pandas as pd
-    def simple_table(dummy_input: int) -> pd.DataFrame:
+    # A default, so Run with the field empty still calls it (#463).
+    def simple_table(dummy_input: int = 0) -> pd.DataFrame:
         df = pd.DataFrame(data={"Col1": range(100), 
                                 "Col2": [f"C{i}" for i in range(100)],
                                 "Date": pd.date_range(start="2023-01-01", periods=100)})

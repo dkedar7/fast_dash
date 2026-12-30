@@ -62,7 +62,8 @@ def greet(name: str = "world") -> str:
 # Serving on http://127.0.0.1:8080
 ```
 
-That's the entire app. Open the URL, type a name, click Run, see the response.
+That's the entire app. Save it as `app.py`, run `python app.py`, open the URL,
+type a name, and click Run to see the response.
 
 ## Chat apps
 
@@ -132,7 +133,7 @@ Install the extra with `pip install "fast-dash[agent]"`. See the
 The `@fastdash` decorator does three things at import time:
 
 1. **Inspects the function signature** — each parameter becomes an input component, the return becomes an output component.
-2. **Picks components from type hints and defaults** — `int` → number input, `bool` → checkbox, `pd.DataFrame` → table, etc. (full table below).
+2. **Picks components from type hints and defaults** — `int` → number input, `bool` → switch, `pd.DataFrame` → table, etc. (full table below).
 3. **Builds a Dash app and starts the server** — the function body is wired as the callback that runs when the user clicks Run.
 
 You can override any of this by passing components explicitly via `inputs=` and `outputs=`, or by skipping the decorator and using the `FastDash(...)` class directly. An `inputs=` list gives one component per parameter, in order: a parameter with no default and no component is an error, and a short or long list gets a warning.
@@ -155,24 +156,32 @@ Inputs (parameter type → UI component):
 | `datetime.date` | Date picker |
 | `datetime.datetime` | Date-and-time picker |
 | `PIL.Image.Image` | Image upload |
+| `pd.DataFrame` | CSV upload; your function gets a DataFrame |
 | `Literal["a", "b"]` | Single-select dropdown |
 | `enum.Enum` subclass | Single-select dropdown |
 | `Annotated[int, range(0, 100)]` | Slider |
 | `Annotated[str, ["a", "b"]]` | Single-select dropdown |
-| `Optional[T]` | As `T`, but nullable |
+| `Optional[T]` | As `T`, but can be left empty (your function gets `None`) |
 | Any Dash component instance | Used directly |
 | Any Fast Dash component (`Text`, `Slider`, ...) | Used directly |
+
+A dropdown with more than 10 options can be typed in to filter it.
 
 Outputs (return type → UI component):
 
 | Return type | Component |
 | --- | --- |
-| `str`, `int`, `float`, etc. | Text (rendered as `<h1>`) |
+| `str`, `int`, `float`, etc. | Text (rendered as `<h1>`). A `bool` or `set` shows as its text, a flat `list` as JSON (`[3, 14, 15]`), a `dict` or nested list as indented JSON |
 | `pd.DataFrame` | Table |
 | `PIL.Image.Image`, `matplotlib.figure.Figure` | Image |
 | `plotly.graph_objects.Figure` (or string-form `"go.Figure"`, `"Figure"`) | Plotly chart |
 | Tuple of types | Multiple outputs (one component each) |
 | Any Fast Dash component (`Graph`, `Image`, ...) | Used directly |
+
+A callback must return exactly one value per output. `return a, b` needs a
+two-output annotation such as `-> (str, int)`; without one Fast Dash builds a
+single output, warns when the app is built, and reports an error on each run
+instead of dropping the second value.
 
 ```python
 from fast_dash import fastdash, Graph
@@ -199,10 +208,10 @@ The package exports ready-to-use Fast Dash components you can pass directly as `
 | `DateInput`, `DateRange` | input | Single date / date range picker |
 | `DateTimeInput` | input | Date-and-time picker |
 | `ColorInput` | input | Color picker, returns hex |
-| `Upload`, `UploadImage` | input | File / image upload |
+| `Upload`, `UploadImage` | input | File / image upload (`Upload` passes a `data:<mime>;base64,...` string) |
 | `Graph`, `Image`, `Table`, `Markdown` | output | Plotly chart, image, DataFrame table, rendered Markdown |
 | `Chat` | output | Streaming chat history (with `stream=True`) |
-| `Download` | output | Triggers a browser download |
+| `Download` | output | A download button. Return `dict(content=text_or_bytes, filename="report.csv")`, `dcc.send_data_frame(df.to_csv, "report.csv")`, `dcc.send_bytes(data, "report.xlsx")`, or a DataFrame |
 
 ## Common patterns
 
@@ -267,7 +276,7 @@ def pick_state(
     return f"{state}, {country}"
 ```
 
-The resolver receives the parent input's current value. Return:
+The resolver receives the parent input's current value (a `pd.DataFrame` parent arrives parsed, so `lambda df: list(df.columns)` works). Return:
 - a **list** to set the dependent dropdown's options (and select the first one),
 - a **dict** like `{"data": [...], "value": ...}` to set both, or
 - a **scalar** to set just the value.

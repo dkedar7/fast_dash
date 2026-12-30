@@ -666,16 +666,17 @@ class AppLayout:
                 self.output_component_mapper = {}
             else:
                 unique_locations = np.unique(mosaic_arr)
-                # Each letter places one output, in order; an output with no
+                # Each letter places one output, in order. An output with no
                 # letter has no place in the layout, and its callback fails at
-                # runtime with "ID not found in layout" (#296).
+                # runtime with "ID not found in layout" (#296); a letter with
+                # no output would render as its own literal text (#374).
                 # The last entry of self.outputs is not a mosaic output (see the
                 # [:-1] in the mapper below), so it doesn't need a letter.
                 n_outputs = len(self.outputs) - 1
-                if len(unique_locations) < n_outputs:
+                if len(unique_locations) != n_outputs:
                     raise ValueError(
                         "mosaic=%r has %d cell(s) (%s) but the function has %d "
-                        "outputs. Give every output its own letter, e.g. %r."
+                        "output(s). Give each output exactly one letter, e.g. %r."
                         % (mosaic, len(unique_locations),
                            ", ".join(str(u) for u in unique_locations),
                            n_outputs,
@@ -1271,24 +1272,44 @@ class _ResolvedHint:
     nullable: bool = False
 
 
-def _resolve_typing_hint(hint, default_value=None):
+# A dropdown with more options than this can be typed in to filter it (#500).
+# Shorter ones stay click-only, so a phone doesn't open its keyboard for them.
+_SEARCHABLE_ABOVE = 10
+
+
+def _select(options, default, start_empty, tag, nullable=False):
+    """A dropdown; an Optional one with a None default starts empty (#487).
+
+    A dropdown that is not Optional keeps the option it has: Mantine lets a
+    click on the selected option deselect it by default, which ran the callback
+    with None for an input that has no None (#499). An Optional one can always
+    be cleared, whatever its default.
+    """
+    value = None if start_empty else default
+    can_be_none = {"clearable": True} if nullable or start_empty else {"allowDeselect": False}
+    if len(options) > _SEARCHABLE_ABOVE:
+        can_be_none["searchable"] = True
+    return Fastify(dmc.Select(data=options, value=value, **can_be_none), "value", tag=tag)
+
+
+def _resolve_typing_hint(hint, default_value=None, nullable=False):
     """
     Pre-process a type hint that may be a typing generic.
     Returns a _ResolvedHint with either a pre-built component or a base_type
     that can be fed into the existing inference pipeline.
+
+    ``nullable`` is set inside ``Optional[...]``: there a ``None`` default
+    means "nothing chosen", so a dropdown starts empty (#487).
     """
     origin = get_origin(hint)
     args = get_args(hint)
+    start_empty = nullable and default_value is None
 
     # Literal["a", "b", "c"] -> Select dropdown
     if origin is Literal:
         options = [str(o) for o in args]
         default = str(default_value) if default_value is not None and str(default_value) in options else options[0] if options else None
-        component = Fastify(
-            dmc.Select(data=options, value=default),
-            "value",
-            tag="Literal",
-        )
+        component = _select(options, default, start_empty, "Literal", nullable)
         # Remember the raw members: the widget can only carry the option
         # string, but the callback's hint promises the member, so the
         # transform layer needs them to map "2" back to 2 (issue #235).
@@ -1301,11 +1322,7 @@ def _resolve_typing_hint(hint, default_value=None):
     if isinstance(hint, type) and issubclass(hint, enum.Enum):
         members = [str(e.value) for e in hint]
         default = str(default_value.value) if isinstance(default_value, enum.Enum) else members[0] if members else None
-        component = Fastify(
-            dmc.Select(data=members, value=default),
-            "value",
-            tag="Enum",
-        )
+        component = _select(members, default, start_empty, "Enum", nullable)
         # Remember the Enum class: the widget can only carry the option string,
         # but the callback's type hint promises the *member*, so the transform
         # layer needs the class to map "red" back to Color.RED (issue #181).
@@ -1323,7 +1340,15 @@ def _resolve_typing_hint(hint, default_value=None):
             default = default_value if default_value is not None else metadata.start
             return _ResolvedHint(
                 component=Fastify(
-                    dmc.Slider(min=low, max=high, step=step, value=default),
+                    # Show the value and the ends without a hover, like the
+                    # `= range(...)` slider does (#468).
+                    dmc.Slider(
+                        min=low, max=high, step=step, value=default,
+                        labelAlwaysOn=True,
+                        marks=[{"value": low, "label": str(low)},
+                               {"value": high, "label": str(high)}],
+                        mt="xl", mb="lg", mx="md",  # room for the end labels
+                    ),
                     "value",
                     tag="Numeric",
                 ),
@@ -1333,22 +1358,21 @@ def _resolve_typing_hint(hint, default_value=None):
         if isinstance(metadata, list):
             options = [str(o) for o in metadata]
             default = str(default_value) if default_value is not None and str(default_value) in options else options[0] if options else None
-            return _ResolvedHint(
-                component=Fastify(
-                    dmc.Select(data=options, value=default),
-                    "value",
-                    tag="Annotated",
-                ),
-            )
+            component = _select(options, default, start_empty, "Annotated", nullable)
+            # Hand the callback the option itself, not its string: an
+            # Annotated[float, [0.1, 0.2]] got '0.1' (#468).
+            component.literal_options = list(metadata)
+            return _ResolvedHint(component=component)
 
         # Annotated[T, <unknown>] -> resolve inner type
-        return _resolve_typing_hint(inner_type, default_value)
+        return _resolve_typing_hint(inner_type, default_value, nullable)
 
-    # Optional[T] i.e. Union[T, None] -> unwrap to T
-    if origin is Union:
+    # Optional[T] / Union[T, None] / T | None -> unwrap to T. `int | None` is a
+    # types.UnionType, not a typing.Union, and fell through to text (#488).
+    if origin is Union or origin is types.UnionType:
         non_none_args = [a for a in args if a is not type(None)]
         if len(non_none_args) == 1:
-            resolved = _resolve_typing_hint(non_none_args[0], default_value)
+            resolved = _resolve_typing_hint(non_none_args[0], default_value, True)
             resolved.nullable = True
             return resolved
         if non_none_args:
@@ -1455,7 +1479,15 @@ def _first_option(options):
         return None
 
 
-def _get_component_from_input(hint, default_value=None):
+def _unknown_hint_message(hint, name):
+    """The "assuming text" warning, naming the parameter and its type (#466)."""
+    shown = getattr(hint, "__name__", None) or repr(hint)
+    where = f"parameter {name!r} (type {shown})" if name else f"type {shown}"
+    return (f"Unknown or unsupported hint for {where}. Assuming text. For a "
+            "file, annotate it as Upload; for a CSV, as pd.DataFrame.")
+
+
+def _get_component_from_input(hint, default_value=None, name=None):
     """
     Get FastComponent to represent the given input.
 
@@ -1516,6 +1548,14 @@ def _get_component_from_input(hint, default_value=None):
     if _is_pil:
         _hint_type = "Image"
 
+    # A DataFrame hint (or default) is a CSV upload the callback gets parsed (#466).
+    try:
+        _is_df = issubclass(hint, pd.DataFrame)
+    except TypeError:
+        _is_df = False
+    if _is_df or isinstance(default_value, pd.DataFrame):
+        _hint_type = "DataFrame"
+
     # If the default is a PIL Image
     if isinstance(default_value, PIL.Image.Image):
         _default_value_type = "Image"
@@ -1552,11 +1592,8 @@ def _get_component_from_input(hint, default_value=None):
         elif _default_value_type == "Sequence":
             # Pre-select the first option, as a scalar default pre-fills its
             # input -- otherwise a default Run hands a `str` callback None (#204).
-            component = Fastify(
-                dmc.Select(data=default_value, value=_first_option(default_value)),
-                "value",
-                tag=_hint_type,
-            )
+            component = _select(default_value, _first_option(default_value), False,
+                                _hint_type, resolved.nullable)
 
         elif _default_value_type == "Dictionary":
             component = Fastify(
@@ -1702,6 +1739,29 @@ def _get_component_from_input(hint, default_value=None):
         else:
             component = Fastify(dmc.Switch(), "checked", tag=_hint_type)
 
+    elif _hint_type == "DataFrame":
+        from fast_dash.utils import _df_to_csv_uri
+
+        upload_kwargs = {}
+        if isinstance(default_value, pd.DataFrame):
+            upload_kwargs["contents"] = _df_to_csv_uri(default_value)
+        component = Fastify(
+            component=dcc.Upload(
+                children=html.Div("Click to upload a CSV file"),
+                accept=".csv,text/csv",
+                style={
+                    "lineHeight": "60px",
+                    "borderWidth": "1px",
+                    "borderStyle": "dashed",
+                    "borderRadius": "5px",
+                    "textAlign": "center",
+                },
+                **upload_kwargs,
+            ),
+            component_property="contents",
+            tag="DataFrame",
+        )
+
     elif _hint_type == "Image":
         if _default_value_type == "Image":
             acknowledge_image_component = Fastify(
@@ -1767,9 +1827,11 @@ def _get_component_from_input(hint, default_value=None):
 
         else:
             component = Fastify(
+                # Optional[date] = None starts empty, not on today (#487).
                 dcc.DatePickerSingle(
                     display_format="MMM DD, YYYY",
-                    date=datetime.date.today(),
+                    date=None if resolved.nullable and default_value is None else datetime.date.today(),
+                    clearable=bool(resolved.nullable),
                     style={"width": "100%"},
                 ),
                 "date",
@@ -1809,20 +1871,14 @@ def _get_component_from_input(hint, default_value=None):
                 else:
                     # Bound to "value" (it read a nonexistent "options" prop, so
                     # the callback always got None), first option pre-selected.
-                    component = Fastify(
-                        dmc.Select(data=default_value,
-                                   value=_first_option(default_value)),
-                        "value",
-                        tag=_default_value_type,
-                    )
+                    component = _select(default_value, _first_option(default_value),
+                                        False, _default_value_type,
+                                        resolved.nullable)
 
             elif _default_value_type == "Dictionary":
                 keys = list(default_value.keys())
-                component = Fastify(
-                    dmc.Select(data=keys, value=_first_option(keys)),
-                    "value",
-                    tag=_default_value_type,
-                )
+                component = _select(keys, _first_option(keys), False,
+                                    _default_value_type, resolved.nullable)
 
             elif _default_value_type == "Boolean":
                 component = Fastify(
@@ -1867,11 +1923,11 @@ def _get_component_from_input(hint, default_value=None):
                 )
 
             else:
-                warnings.warn("Unknown or unsupported hint. Assuming text.")
+                warnings.warn(_unknown_hint_message(hint, name))
                 component = Text
 
         else:
-            warnings.warn("Unknown or unsupported hint. Assuming text.")
+            warnings.warn(_unknown_hint_message(hint, name))
             component = Text
 
     return component
@@ -1930,7 +1986,7 @@ def _get_output_components(_hint_type):
             component = Image
 
         elif issubclass(_hint_type, pd.DataFrame):
-            component = Table
+            component = _table()
 
         elif issubclass(_hint_type, go.Figure):
             # A real ``go.Figure`` *type* annotation (no ``from __future__ import
@@ -1991,7 +2047,13 @@ def _infer_input_components(func):
         if isinstance(default, depends_on):
             dep = default
             component = Fastify(
-                dmc.Select(placeholder="Select..."),
+                # Not blankable once chosen, unless the hint is Optional (#499).
+                dmc.Select(
+                    placeholder="Select...",
+                    searchable=True,  # its options arrive later, maybe many (#500)
+                    **({"clearable": True} if _resolve_typing_hint(hint).nullable
+                       else {"allowDeselect": False}),
+                ),
                 "value",
                 tag="Text",
             )
@@ -1999,7 +2061,7 @@ def _infer_input_components(func):
             component._depends_on_resolver = dep.resolver
             components.append(component)
         else:
-            component = _get_component_from_input(hint, default)
+            component = _get_component_from_input(hint, default, name=name)
             components.append(component)
 
     return components
@@ -2269,31 +2331,52 @@ Download = Fastify(
     tag="Download",
 )
 
-Table = Fastify(
-    dash.dash_table.DataTable(
-        page_size=100,
-        page_action="native",
-        sort_action="native",
-        style_header={
-            "backgroundColor": "white",
-            "fontWeight": "bold",
-            "color": "black",
-            "textAlign": "center",
-            "border": "1px solid #f0f0f0",
-            "fontFamily": '"News Cycle","Arial Narrow Bold",sans-serif',
-        },
-        style_cell={
-            "backgroundColor": "white",
-            "color": "black",
-            "textAlign": "center",
-            "border": "1px solid #f0f0f0",
-            "fontFamily": '"News Cycle","Arial Narrow Bold",sans-serif',
-        },
-        style_table={
-            "border": "1px solid #f0f0f0",
-            "overflowY": "auto",
-            "fontFamily": '"News Cycle","Arial Narrow Bold",sans-serif',
-        },
-    ),
-    "data",
-)
+def _build_table():
+    return Fastify(
+        dash.dash_table.DataTable(
+            page_size=100,
+            page_action="native",
+            sort_action="native",
+            style_header={
+                "backgroundColor": "white",
+                "fontWeight": "bold",
+                "color": "black",
+                "textAlign": "center",
+                "border": "1px solid #f0f0f0",
+                "fontFamily": '"News Cycle","Arial Narrow Bold",sans-serif',
+            },
+            style_cell={
+                "backgroundColor": "white",
+                "color": "black",
+                "textAlign": "center",
+                "border": "1px solid #f0f0f0",
+                "fontFamily": '"News Cycle","Arial Narrow Bold",sans-serif',
+            },
+            style_table={
+                "border": "1px solid #f0f0f0",
+                "overflowY": "auto",
+                "fontFamily": '"News Cycle","Arial Narrow Bold",sans-serif',
+            },
+        ),
+        "data",
+    )
+
+
+def _table():
+    """The ``Table`` output, built on first use (#460).
+
+    ``dash_table.DataTable`` is deprecated in Dash and warns when created, so
+    building it at import made every ``import fast_dash`` warn, and would
+    break the import outright once Dash removes it. Only apps that render a
+    table now build one.
+    """
+    table = globals().get("Table")
+    if table is None:
+        table = globals()["Table"] = _build_table()
+    return table
+
+
+def __getattr__(name):
+    if name == "Table":
+        return _table()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

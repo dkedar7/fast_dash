@@ -1,3 +1,8 @@
+---
+title: Deploy a Fast Dash app
+description: Put a Fast Dash app online with Docker and Google Cloud Run, serve streaming and chat apps, and find out why a page comes up blank.
+---
+
 # Deployment
 
 Fast Dash apps are deployed as any other Flask app. A universal and hence the recommended way to deploy is to containerize the application and then deploy it to an endpoint.
@@ -57,7 +62,8 @@ checks that updates reach a client while the callback runs; see
 For an app built with `mcp_server=True`, `fastdash doctor --mcp
 http://127.0.0.1:8080/mcp` checks the running app's agent surface the way an
 MCP client sees it, and exits with status 1 if an agent couldn't drive it.
-It needs `pip install mcp`. See
+Add `--invoke` to also run the app once, so a callback that fails at run time
+fails the check too. It needs `pip install mcp`. See
 [Checking that MCP is up](ai_agents.md#connect-an-agent).
 
 ## By hand
@@ -159,9 +165,17 @@ server = app.server
 CMD exec uvicorn app:server --host 0.0.0.0 --port $PORT
 ```
 
-To stay on Flask, run gunicorn with a single eventlet or gevent worker, as
-the [Flask-SocketIO deployment guide](https://flask-socketio.readthedocs.io/en/latest/deployment.html)
-describes. `app.run()` uses a socket.io-aware server, which is why streaming
+To stay on Flask, run gunicorn with a single gevent worker:
+
+```bash
+pip install gunicorn gevent
+gunicorn -k gevent --workers 1 app:server
+```
+
+Keep `eventlet` out of that environment: socket.io picks it over gevent, and
+the Run then hangs. (gunicorn 27 has no eventlet worker any more.)
+`gunicorn --threads 8 --workers 1 app:server` also streams, as long as neither
+gevent nor eventlet is installed. `app.run()` uses a socket.io-aware server, which is why streaming
 works locally either way.
 
 To check that a running app really streams, point `fastdash doctor --stream`
@@ -192,4 +206,4 @@ aren't covered yet.
 Nothing extra is needed: `/mcp` is mounted when the app object is built, so `server = app.server` carries it and `gunicorn app:server` serves it alongside the UI. For `backend="fastapi"`, `app.server` is an ASGI app, so serve it with `uvicorn app:server --host 0.0.0.0 --port $PORT` instead (and add `uvicorn` to `requirements.txt`).
 
 !!! warning
-    `/mcp` has no authentication — anyone who can reach it can run your callback. Put it behind your own auth (a reverse proxy or your platform's access controls) before exposing a deployed app.
+    `/mcp` has no authentication — anyone who can reach it can run your callback. Put it behind your own auth (a reverse proxy or your platform's access controls) before exposing a deployed app. The scaffolded Dockerfiles bind all interfaces, as a container must, so a deployed `/mcp` is reachable by default. The first time a request reaches `/mcp` from a non-loopback address, the app logs a one-time warning naming that address.
