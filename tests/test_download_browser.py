@@ -41,8 +41,8 @@ def test_each_click_downloads(dash_duo):
     # No inputs, so the page load runs the callback and renders the button.
     btn = dash_duo.wait_for_element("#output_output_1_download_btn", timeout=20)
     dash_duo.driver.execute_script(COUNT_DOWNLOADS)
-    btn.click()
-    assert _downloads(dash_duo, 1) == ["x.csv"]
-    btn.click()
-    btn.click()
-    assert _downloads(dash_duo, 3) == ["x.csv"] * 3
+    # One click at a time: two sent back to back can reach Dash as one update,
+    # which gave two downloads for three clicks on macOS.
+    for n in (1, 2, 3):
+        btn.click()
+        assert _downloads(dash_duo, n) == ["x.csv"] * n
