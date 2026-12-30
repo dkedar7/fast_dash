@@ -794,7 +794,7 @@ NO_SOCKET_MESSAGE = (
     "happens under a plain 'gunicorn app:server' deploy: gunicorn's default "
     "sync worker cannot serve socket.io. Build the app with backend='fastapi' "
     "and serve it with 'uvicorn app:server' (pip install 'fast-dash[fastapi]'), "
-    "or run gunicorn with a single eventlet or gevent worker. See "
+    "or run gunicorn with a single gevent worker (-k gevent). See "
     "'Streaming and chat apps' in the deployment guide."
 )
 

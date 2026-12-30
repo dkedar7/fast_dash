@@ -6,8 +6,16 @@
 - **Type to filter a long dropdown** (#500). A single-select with more than
   10 options, and every `depends_on` dropdown, is now searchable, as the
   multi-select already was.
+- **`fastdash doctor --stream URL`** (#352) checks that a deployed
+  `stream=True` app really streams. It connects the way the page does, presses
+  Run once, counts the updates that arrive while the function runs, and names
+  the fix when none do. Checked against gunicorn's sync, threaded and gevent
+  workers and uvicorn.
 
 ### Fixed
+- **The advice for streaming under gunicorn works again.** The guide and the
+  server warning suggested an eventlet worker, which gunicorn 27 no longer has.
+  They now give the gevent command.
 - **Picking the option a dropdown already shows keeps it** (#499). It blanked
   the field and the next Run passed `None` to an input that isn't
   `Optional`. An `Optional` dropdown has a clear button instead, whatever its
