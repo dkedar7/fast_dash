@@ -587,7 +587,9 @@ def _output_for_mcp(value, cap=MCP_OUTPUT_CAP):
     if out is None:
         try:
             import pandas as pd
-            if isinstance(value, pd.DataFrame):
+            if isinstance(value, (pd.DataFrame, pd.Series)):
+                if isinstance(value, pd.Series):
+                    value = value.to_frame()                     # #490
                 value = _with_index(value)                       # #477
                 head = value.head(100)
                 out = {
@@ -875,7 +877,9 @@ def _summarize_for_history(value):
 
     try:
         import pandas as pd
-        if isinstance(value, pd.DataFrame):
+        if isinstance(value, (pd.DataFrame, pd.Series)):
+            if isinstance(value, pd.Series):
+                value = value.to_frame()                         # #490
             value = _with_index(value)                           # #477
             return {
                 "type": "DataFrame",
@@ -1254,7 +1258,14 @@ def _with_index(df):
 
 
 def _df_records(df):
-    """Table rows for display, index included when it carries labels (#477)."""
+    """Table rows for display, index included when it carries labels (#477).
+
+    A ``Series`` becomes its one-column frame: ``groupby(...)[col].sum()`` and
+    friends return one, and it reached the table as it was, rendering an empty
+    table with no error (#490).
+    """
+    if isinstance(df, pd.Series):
+        df = df.to_frame()
     return _with_index(df).to_dict(orient="records")
 
 
@@ -1359,6 +1370,9 @@ def _get_transform_function(output, tag, component_id, counter, partial_update=F
             return lambda _value: child
         if not _is_plain_child(output):
             return _as_text_child                                 # #495
+
+    if component_property == "data" and isinstance(output, pd.Series):
+        return _df_records                                      # #490
 
     subclass = type(output)
     _transform_mapper = {plt.Figure: _mpl_to_b64,

@@ -11,7 +11,8 @@ import pytest
 
 from fast_dash import FastDash
 from fast_dash.utils import (
-    _as_child_component, _df_records, _jsonify_for_mcp, _with_index,
+    _as_child_component, _df_records, _jsonify_for_mcp, _output_for_mcp,
+    _with_index,
 )
 
 
@@ -77,3 +78,25 @@ def test_issue_repro_over_invoke_and_the_ui_transform():
     from fast_dash.utils import _transform_outputs
     rows = _transform_outputs([_sales()], app.output_tags, app.outputs_with_ids, 0)[0]
     assert rows[0] == {"city": "A", "sales": 3}
+
+
+def _sales_series():
+    df = pd.DataFrame({"city": ["A", "A", "B"], "sales": [1, 2, 5]})
+    return df.groupby("city")["sales"].sum()
+
+
+def test_a_series_reaches_the_table_as_its_frame():           # #490
+    from fast_dash.utils import _get_transform_function
+
+    series = _sales_series()
+    transform = _get_transform_function(series, None, "out-1", 0, False, False, "data")
+    assert transform(series) == [
+        {"city": "A", "sales": 3},
+        {"city": "B", "sales": 5},
+    ]
+
+
+def test_a_series_reaches_mcp_as_a_frame():                   # #490
+    payload = _output_for_mcp(_sales_series())
+    assert payload["type"] == "DataFrame"
+    assert payload["columns"] == ["city", "sales"]
