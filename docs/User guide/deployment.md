@@ -150,7 +150,7 @@ page looks broken and nothing logs a warning:
 
 | Host | What it serves | Without it |
 |---|---|---|
-| `cdn.jsdelivr.net` | The theme's CSS (Bootswatch; `theme=`, default `JOURNAL`) | The page is unstyled |
+| `cdn.jsdelivr.net` | The theme's CSS (Bootswatch; `theme=`, default `JOURNAL`) | The page is unstyled, and side-by-side outputs stack in one column |
 | `api.iconify.design`, with `api.simplesvg.com` and `api.unisvg.com` as fallbacks | Icons: theme toggle, inputs and sidebar toggles, footer links, chat send and stop | Icons are blank |
 | `fonts.googleapis.com`, `fonts.gstatic.com` | The Inter font | The system font is used instead; nothing breaks |
 
