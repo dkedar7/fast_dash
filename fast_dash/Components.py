@@ -1272,18 +1272,17 @@ class _ResolvedHint:
     nullable: bool = False
 
 
-def _select(options, default, start_empty, tag):
+def _select(options, default, start_empty, tag, nullable=False):
     """A dropdown; an Optional one with a None default starts empty (#487).
 
     A dropdown that is not Optional keeps the option it has: Mantine lets a
     click on the selected option deselect it by default, which ran the callback
-    with None for an input that has no None (#499).
+    with None for an input that has no None (#499). An Optional one can always
+    be cleared, whatever its default.
     """
-    if start_empty:
-        return Fastify(dmc.Select(data=options, value=None, clearable=True), "value", tag=tag)
-    return Fastify(
-        dmc.Select(data=options, value=default, allowDeselect=False), "value", tag=tag
-    )
+    value = None if start_empty else default
+    can_be_none = {"clearable": True} if nullable or start_empty else {"allowDeselect": False}
+    return Fastify(dmc.Select(data=options, value=value, **can_be_none), "value", tag=tag)
 
 
 def _resolve_typing_hint(hint, default_value=None, nullable=False):
@@ -1303,7 +1302,7 @@ def _resolve_typing_hint(hint, default_value=None, nullable=False):
     if origin is Literal:
         options = [str(o) for o in args]
         default = str(default_value) if default_value is not None and str(default_value) in options else options[0] if options else None
-        component = _select(options, default, start_empty, "Literal")
+        component = _select(options, default, start_empty, "Literal", nullable)
         # Remember the raw members: the widget can only carry the option
         # string, but the callback's hint promises the member, so the
         # transform layer needs them to map "2" back to 2 (issue #235).
@@ -1316,7 +1315,7 @@ def _resolve_typing_hint(hint, default_value=None, nullable=False):
     if isinstance(hint, type) and issubclass(hint, enum.Enum):
         members = [str(e.value) for e in hint]
         default = str(default_value.value) if isinstance(default_value, enum.Enum) else members[0] if members else None
-        component = _select(members, default, start_empty, "Enum")
+        component = _select(members, default, start_empty, "Enum", nullable)
         # Remember the Enum class: the widget can only carry the option string,
         # but the callback's type hint promises the *member*, so the transform
         # layer needs the class to map "red" back to Color.RED (issue #181).
@@ -1352,7 +1351,7 @@ def _resolve_typing_hint(hint, default_value=None, nullable=False):
         if isinstance(metadata, list):
             options = [str(o) for o in metadata]
             default = str(default_value) if default_value is not None and str(default_value) in options else options[0] if options else None
-            component = _select(options, default, start_empty, "Annotated")
+            component = _select(options, default, start_empty, "Annotated", nullable)
             # Hand the callback the option itself, not its string: an
             # Annotated[float, [0.1, 0.2]] got '0.1' (#468).
             component.literal_options = list(metadata)
@@ -1586,15 +1585,8 @@ def _get_component_from_input(hint, default_value=None, name=None):
         elif _default_value_type == "Sequence":
             # Pre-select the first option, as a scalar default pre-fills its
             # input -- otherwise a default Run hands a `str` callback None (#204).
-            component = Fastify(
-                dmc.Select(
-                    data=default_value,
-                    value=_first_option(default_value),
-                    allowDeselect=False,
-                ),
-                "value",
-                tag=_hint_type,
-            )
+            component = _select(default_value, _first_option(default_value), False,
+                                _hint_type, resolved.nullable)
 
         elif _default_value_type == "Dictionary":
             component = Fastify(
@@ -1872,21 +1864,14 @@ def _get_component_from_input(hint, default_value=None, name=None):
                 else:
                     # Bound to "value" (it read a nonexistent "options" prop, so
                     # the callback always got None), first option pre-selected.
-                    component = Fastify(
-                        dmc.Select(data=default_value,
-                                   value=_first_option(default_value),
-                                   allowDeselect=False),
-                        "value",
-                        tag=_default_value_type,
-                    )
+                    component = _select(default_value, _first_option(default_value),
+                                        False, _default_value_type,
+                                        resolved.nullable)
 
             elif _default_value_type == "Dictionary":
                 keys = list(default_value.keys())
-                component = Fastify(
-                    dmc.Select(data=keys, value=_first_option(keys)),
-                    "value",
-                    tag=_default_value_type,
-                )
+                component = _select(keys, _first_option(keys), False,
+                                    _default_value_type, resolved.nullable)
 
             elif _default_value_type == "Boolean":
                 component = Fastify(
@@ -2055,7 +2040,12 @@ def _infer_input_components(func):
         if isinstance(default, depends_on):
             dep = default
             component = Fastify(
-                dmc.Select(placeholder="Select..."),
+                # Not blankable once chosen, unless the hint is Optional (#499).
+                dmc.Select(
+                    placeholder="Select...",
+                    **({"clearable": True} if _resolve_typing_hint(hint).nullable
+                       else {"allowDeselect": False}),
+                ),
                 "value",
                 tag="Text",
             )
