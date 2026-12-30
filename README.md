@@ -161,9 +161,11 @@ Inputs (parameter type → UI component):
 | `enum.Enum` subclass | Single-select dropdown |
 | `Annotated[int, range(0, 100)]` | Slider |
 | `Annotated[str, ["a", "b"]]` | Single-select dropdown |
-| `Optional[T]` | As `T`, but nullable |
+| `Optional[T]` | As `T`, but can be left empty (your function gets `None`) |
 | Any Dash component instance | Used directly |
 | Any Fast Dash component (`Text`, `Slider`, ...) | Used directly |
+
+A dropdown with more than 10 options can be typed in to filter it.
 
 Outputs (return type → UI component):
 

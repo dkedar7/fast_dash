@@ -1,3 +1,27 @@
+# Release
+
+## Unreleased
+
+### Added
+- **Type to filter a long dropdown** (#500). A single-select with more than
+  10 options, and every `depends_on` dropdown, is now searchable, as the
+  multi-select already was.
+
+### Fixed
+- **Picking the option a dropdown already shows keeps it** (#499). It blanked
+  the field and the next Run passed `None` to an input that isn't
+  `Optional`. An `Optional` dropdown has a clear button instead, whatever its
+  default. Over MCP, `null` is rejected for a dropdown that can't be empty.
+  Thanks to Vaibhav Lalwani (@vaibhav4046) for the fix (#501).
+- **A pandas Series shows as a table** (#490), in the browser, in chat and
+  over MCP. `df.groupby("city")["sales"].sum()` returned from a
+  `-> pd.DataFrame` function gave an empty table with no error. Thanks to
+  @Debykyl88 for the fix (#491), and to Vaibhav Lalwani, who sent one too
+  (#502).
+
+Thanks also to @ateeqrehman8-mkt, whose PR (#474) worked out the same required
+input check that shipped in 0.7.49.
+
 # Release 0.7.53
 
 ## 0.7.53 (2026-12-29)

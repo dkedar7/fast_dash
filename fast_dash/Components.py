@@ -1272,6 +1272,11 @@ class _ResolvedHint:
     nullable: bool = False
 
 
+# A dropdown with more options than this can be typed in to filter it (#500).
+# Shorter ones stay click-only, so a phone doesn't open its keyboard for them.
+_SEARCHABLE_ABOVE = 10
+
+
 def _select(options, default, start_empty, tag, nullable=False):
     """A dropdown; an Optional one with a None default starts empty (#487).
 
@@ -1282,6 +1287,8 @@ def _select(options, default, start_empty, tag, nullable=False):
     """
     value = None if start_empty else default
     can_be_none = {"clearable": True} if nullable or start_empty else {"allowDeselect": False}
+    if len(options) > _SEARCHABLE_ABOVE:
+        can_be_none["searchable"] = True
     return Fastify(dmc.Select(data=options, value=value, **can_be_none), "value", tag=tag)
 
 
@@ -2043,6 +2050,7 @@ def _infer_input_components(func):
                 # Not blankable once chosen, unless the hint is Optional (#499).
                 dmc.Select(
                     placeholder="Select...",
+                    searchable=True,  # its options arrive later, maybe many (#500)
                     **({"clearable": True} if _resolve_typing_hint(hint).nullable
                        else {"allowDeselect": False}),
                 ),
