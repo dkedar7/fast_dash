@@ -8,6 +8,8 @@ import copy
 import datetime
 import functools
 import inspect
+import json
+import numbers
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 
@@ -22,6 +24,7 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 import PIL
 import plotly.graph_objects as go
+import numpy as np
 import pandas as pd
 import warnings
 import re
@@ -1288,6 +1291,61 @@ def _as_child_component(value):
     return None
 
 
+def _is_plain_child(value):
+    """True for what React renders sensibly as ``children`` as it is."""
+    if value is None or isinstance(value, (str, Patch)):
+        return True
+    if isinstance(value, (bool, np.bool_)):
+        return False                 # React draws nothing for a boolean
+    if isinstance(value, (numbers.Number, np.number)):
+        return True
+    if isinstance(value, dash.development.base_component.Component):
+        return True
+    if isinstance(value, (list, tuple)):
+        # A list of components (with text between them) is a layout; a list
+        # of plain values is data that React would run together.
+        return any(isinstance(v, dash.development.base_component.Component) for v in value) and all(
+            isinstance(v, (str, numbers.Number, dash.development.base_component.Component)) or v is None
+            for v in value)
+    return False
+
+
+def _as_text_child(value):
+    """Readable ``children`` for a plain Python value React can't show (#495).
+
+    A list rendered run together (``[3, 14, 15]`` as ``31415``), a boolean or
+    a set showed nothing, and a dict crashed the render, all without an
+    error. Booleans and sets become their text, a flat list its JSON, and a
+    dict or nested list indented JSON in a ``<pre>`` block.
+    """
+    if _is_plain_child(value):
+        return value
+    if isinstance(value, (bool, np.bool_, set, frozenset)):
+        return str(bool(value) if isinstance(value, np.bool_) else value)
+    if isinstance(value, (list, tuple, dict)):
+        flat = isinstance(value, (list, tuple)) and all(
+            v is None or isinstance(v, (str, numbers.Number, np.generic)) for v in value)
+        try:
+            text = json.dumps(value, indent=None if flat else 2, default=_json_default)
+        except (TypeError, ValueError):
+            text = repr(value)
+        if flat:
+            return text
+        return html.Pre(text, className="fd-json-output",
+                        style={"whiteSpace": "pre-wrap", "textAlign": "left", "margin": 0,
+                               "fontSize": "0.9rem", "fontWeight": 400, "lineHeight": 1.45})
+    return str(value)
+
+
+def _json_default(obj):
+    """``json.dumps`` fallback: numpy scalars as numbers, the rest as text."""
+    if isinstance(obj, np.generic):
+        return obj.item()
+    if isinstance(obj, (set, frozenset)):
+        return sorted(obj, key=str)
+    return str(obj)
+
+
 def _get_transform_function(output, tag, component_id, counter, partial_update=False, stream=False, component_property=None):
     "Utility for _transform_outputs. Defines the transform function to be applied to a Fast component's property."
 
@@ -1302,6 +1360,8 @@ def _get_transform_function(output, tag, component_id, counter, partial_update=F
         child = _as_child_component(output)
         if child is not None:
             return lambda _value: child
+        if not _is_plain_child(output):
+            return _as_text_child                                 # #495
 
     subclass = type(output)
     _transform_mapper = {plt.Figure: _mpl_to_b64,
@@ -1484,7 +1544,7 @@ def _transform_inputs(inputs, tags, components=None):
         elif tag == "Enum":
             transformed_inputs.append(_coerce_enum(inp, comp))
 
-        elif tag == "Literal":
+        elif tag in ("Literal", "Annotated"):
             transformed_inputs.append(_coerce_literal(inp, comp))
 
         elif tag == "Dictionary":
@@ -1503,6 +1563,82 @@ class MissingInputError(ValueError):
     """A required input -- no default, and a hint that doesn't allow None --
     was left empty. Raised before the callback runs, so the user sees which
     input to fill instead of an error from inside their own code (#463)."""
+
+
+_VAR_KINDS = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+
+
+def _plain_callable(fn, keep_varargs=False):
+    """``fn`` as a plain function a form can be built from (#468).
+
+    A ``functools.partial`` or an object with ``__call__`` has no ``__name__``
+    (FastDash failed with an AttributeError), and ``*args`` / ``**kwargs``
+    became "Args" / "Kwargs" text boxes. Those get a wrapper with a name,
+    resolved hints and only the parameters a form can fill. Anything else,
+    including agents and graphs (which have ``invoke``), comes back as is.
+
+    With ``keep_varargs`` (explicit ``inputs=`` may feed ``*args`` /
+    ``**kwargs``), variadic parameters stay and are passed straight through.
+    """
+    if inspect.isfunction(fn) or inspect.ismethod(fn):
+        if keep_varargs:
+            return fn
+        try:
+            sig = inspect.signature(fn)
+        except (TypeError, ValueError):
+            return fn
+        if not any(p.kind in _VAR_KINDS for p in sig.parameters.values()):
+            return fn
+        hint_src, name, doc = fn, fn.__name__, fn.__doc__
+    elif isinstance(fn, functools.partial):
+        inner = fn.func
+        while isinstance(inner, functools.partial):
+            inner = inner.func
+        name = getattr(inner, "__name__", type(inner).__name__)
+        hint_src, doc = inner, inner.__doc__
+        if not (inspect.isfunction(inner) or inspect.ismethod(inner)):
+            hint_src = type(inner).__call__
+    elif (callable(fn) and not isinstance(fn, type) and not hasattr(fn, "__name__")
+          and not hasattr(fn, "invoke")):
+        name, doc, hint_src = type(fn).__name__, type(fn).__doc__, type(fn).__call__
+    else:
+        return fn
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return fn
+    try:
+        import typing
+        hints = typing.get_type_hints(hint_src, include_extras=True)
+    except Exception:            # noqa: BLE001 - unresolvable hints: keep raw ones
+        hints = {}
+    params = [p.replace(annotation=hints.get(p.name, p.annotation))
+              for p in sig.parameters.values()
+              if keep_varargs or p.kind not in _VAR_KINDS]
+    ret = hints.get("return", sig.return_annotation)
+    new_sig = sig.replace(parameters=params, return_annotation=ret)
+    positional = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+
+    def wrapper(*args, **kwargs):
+        if keep_varargs:
+            return fn(*args, **kwargs)
+        bound = new_sig.bind(*args, **kwargs)
+        bound.apply_defaults()
+        pos = [bound.arguments[p.name] for p in params if p.kind in positional]
+        kw = {p.name: bound.arguments[p.name] for p in params if p.kind not in positional}
+        return fn(*pos, **kw)
+
+    wrapper.__name__ = wrapper.__qualname__ = name
+    wrapper.__doc__ = doc
+    wrapper.__module__ = getattr(hint_src, "__module__", None) or wrapper.__module__
+    wrapper.__signature__ = new_sig
+    annotations = {p.name: p.annotation for p in params
+                   if p.annotation is not inspect.Parameter.empty and not isinstance(p.annotation, str)}
+    if ret is not inspect.Signature.empty and not isinstance(ret, str):
+        annotations["return"] = ret
+    wrapper.__annotations__ = annotations
+    wrapper._fastdash_wrapped = fn
+    return wrapper
 
 
 def _accepts_none(fn, param):

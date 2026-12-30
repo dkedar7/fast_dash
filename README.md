@@ -169,7 +169,7 @@ Outputs (return type → UI component):
 
 | Return type | Component |
 | --- | --- |
-| `str`, `int`, `float`, etc. | Text (rendered as `<h1>`) |
+| `str`, `int`, `float`, etc. | Text (rendered as `<h1>`). A `bool` or `set` shows as its text, a flat `list` as JSON (`[3, 14, 15]`), a `dict` or nested list as indented JSON |
 | `pd.DataFrame` | Table |
 | `PIL.Image.Image`, `matplotlib.figure.Figure` | Image |
 | `plotly.graph_objects.Figure` (or string-form `"go.Figure"`, `"Figure"`) | Plotly chart |

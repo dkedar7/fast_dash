@@ -1,3 +1,8 @@
+---
+title: Install Fast Dash
+description: Install Fast Dash with pip, add the extra for real-time updates, or install it from source.
+---
+
 # Installation
 
 ## Stable release
