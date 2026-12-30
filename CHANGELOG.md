@@ -30,6 +30,12 @@
 Thanks also to @ateeqrehman8-mkt, whose PR (#474) worked out the same required
 input check that shipped in 0.7.49.
 
+### Documentation
+- **Which public hosts an app's page needs** (#455). The deployment guide
+  lists them (jsdelivr for the theme CSS, the Iconify API for icons, Google
+  Fonts for Inter) and what breaks without each, for firewalled and
+  air-gapped deployments.
+
 # Release 0.7.53
 
 ## 0.7.53 (2026-12-29)
@@ -187,6 +193,14 @@ input check that shipped in 0.7.49.
   leaving a `with` block) now removes that app's tools from the registry and
   frees the slot. The `RuntimeError` says how, and the testing docs show the
   `with` form and a pytest fixture.
+
+## Unreleased
+
+### Documentation
+- **Which public hosts an app's page needs** (#455). The deployment guide
+  lists them (jsdelivr for the theme CSS, the Iconify API for icons, Google
+  Fonts for Inter) and what breaks without each, for firewalled and
+  air-gapped deployments.
 
 ## 0.7.44 (2026-12-19)
 
