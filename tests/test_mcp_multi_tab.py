@@ -29,6 +29,7 @@ class Tab:
     """One open tab: its own HTTP session and its own last-applied revision."""
 
     def __init__(self, fd, store_id):
+        self.fd = fd
         self.client = fd.app.server.test_client()
         self.key = _drain_key(fd, store_id)
         self.store_id = store_id
@@ -51,7 +52,8 @@ class Tab:
                     {"id": "_mcp_poll", "property": "n_intervals", "value": self.ticks}
                 ],
                 "state": [
-                    {"id": self.store_id, "property": "data", "value": self.seen}
+                    {**st, "value": self.seen if st["id"] == self.store_id else None}
+                    for st in self.fd.app.callback_map[self.key]["state"]
                 ],
                 "changedPropIds": ["_mcp_poll.n_intervals"],
             },
@@ -65,7 +67,7 @@ class Tab:
         return {
             k: v
             for k, v in body.items()
-            if k not in (self.store_id, "notification-container")
+            if not k.startswith("_mcp_seen") and k != "notification-container"
         }
 
 
@@ -161,3 +163,129 @@ def test_every_open_tab_shows_an_agent_form():
         assert "dyn-form" in tab1.poll()
         assert "dyn-form" in tab2.poll()
         assert tab1.poll() == {}
+
+
+def test_a_page_opened_after_set_form_shows_the_agents_form():
+    # The placeholder says "ask the agent to call set_form", so whoever opens
+    # the page next has to find the form describe_app reports.
+    dd = DynamicDash(callback_fn=_echo, mcp_server=True)
+    with dd.mcp_test_client() as app:
+        app.set_form([{"name": "skill", "type": "Slider"}])
+        late1, late2 = (Tab(dd, "_mcp_seen_specs_rev") for _ in range(2))
+        assert "skill" in str(late1.poll()["dyn-form"])
+        assert "skill" in str(late2.poll()["dyn-form"])
+        assert late1.poll() == {}
+        # ...but not one that something else has since replaced.
+        dd._mcp_state.set_current_specs([{"name": "other", "type": "Text"}])
+        assert Tab(dd, "_mcp_seen_specs_rev").poll() == {}
+
+
+# --- notices, rendering, and what the tabs report back --------------------- #
+
+
+def test_every_open_tab_is_told_an_agent_did_it():
+    fd = _app(agent_activity="notify")
+    with fd.mcp_test_client() as app:
+        app.set_input("name", "ann")
+        state = fd._mcp_state
+        first, second = state.read_notices(0), state.read_notices(0)
+        assert first == second == (["An agent set name = \"ann\""], 1)
+        assert state.read_notices(1) == ([], 1)
+        assert state.read_notices(None) == ([], 1)
+
+
+def test_an_idle_tick_sends_nothing():
+    fd = _app()
+    with fd.mcp_test_client() as app:
+        app.set_input("name", "ann")
+        tab = Tab(fd, "_mcp_seen_rev")
+        tab.poll()
+        assert tab.seen == 1
+        tab.seen, before = 1, tab.client
+        r = before.post("/_dash-update-component", json={
+            "output": tab.key, "outputs": tab.outputs,
+            "inputs": [{"id": "_mcp_poll", "property": "n_intervals", "value": 9}],
+            "state": [{**st, "value": 1 if st["id"] == tab.store_id else 0}
+                      for st in fd.app.callback_map[tab.key]["state"]],
+            "changedPropIds": ["_mcp_poll.n_intervals"]})
+        assert "name" not in (r.get_json() or {}).get("response", {})
+        assert "_mcp_seen_rev" not in (r.get_json() or {}).get("response", {})
+
+
+def test_a_change_is_never_lost_between_two_reads():
+    import threading
+
+    from fast_dash.mcp import PendingQueue
+
+    queue, last = PendingQueue(), 20_000
+
+    def write():
+        for i in range(1, last + 1):
+            queue["x"] = i
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    seen, shown = 0, None
+    while writer.is_alive() or queue.revision > seen:
+        changes, seen = queue.read(seen)
+        shown = changes.get("x", shown)
+    writer.join()
+    assert shown == last
+
+
+@pytest.mark.parametrize("kind", ["matplotlib", "pil", "dataframe"])
+def test_each_tab_renders_the_same_output(kind):
+    import pandas as pd
+    import PIL.Image
+
+    if kind == "matplotlib":
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        def make() -> plt.Figure:
+            fig, ax = plt.subplots()
+            ax.plot([1, 2, 3])
+            return fig
+    elif kind == "pil":
+        def make() -> PIL.Image.Image:
+            return PIL.Image.new("RGB", (4, 4), "red")
+    else:
+        def make() -> pd.DataFrame:
+            return pd.DataFrame({"a": [1, 2]})
+
+    def run(n: int = 1):
+        return make()
+
+    run.__annotations__["return"] = make.__annotations__["return"]
+    fd = FastDash(callback_fn=run, mcp_server=True)
+    with fd.mcp_test_client() as app:
+        tab1, tab2 = _open(fd, "_mcp_seen_out_rev")
+        assert app.invoke()["ok"]
+        shown = tab1.poll()
+        assert len(shown) == 2 and shown == tab2.poll()
+
+
+def test_a_forgotten_tab_does_not_undo_an_edit_in_another():
+    def both(name: str = "world", count: int = 1) -> str:
+        return f"{name} {count}"
+
+    fd = FastDash(callback_fn=both, mcp_server=True)
+    client = fd.app.server.test_client()
+
+    def report(name, count, changed):
+        """The page tells the server its field values, as it does on a change."""
+        r = client.post("/_dash-update-component", json={
+            "output": "_mcp_mirror_store.data",
+            "outputs": {"id": "_mcp_mirror_store", "property": "data"},
+            "inputs": [{"id": "name", "property": "value", "value": name},
+                       {"id": "count", "property": "value", "value": count}],
+            "changedPropIds": changed})
+        assert r.status_code == 200
+
+    report("world", 1, [])                       # two pages load
+    report("world", 1, [])
+    report("world", 5, ["count.value"])          # someone types in tab 1
+    report("ann", 5, ["name.value"])             # then both apply the agent's
+    report("ann", 1, ["name.value"])             # change; tab 2 still has count=1
+    assert fd._mcp_state.inputs == {"name": "ann", "count": 5}

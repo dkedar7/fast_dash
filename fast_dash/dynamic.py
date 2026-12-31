@@ -525,13 +525,14 @@ class DynamicDash:
         ]
         if self.mcp_server_enabled:
             # The MCP drain callbacks poll this Interval to read
-            # `_mcp_state.pending_specs` and re-render the form. The two
+            # `_mcp_state.pending_specs` and re-render the form. The
             # Stores are per tab: each remembers the revision it applied, so
             # an agent's change reaches every open tab (#506).
             shell_children.extend([
                 dcc.Interval(id="_mcp_poll", interval=500, n_intervals=0),
                 dcc.Store(id="_mcp_seen_specs_rev", storage_type="memory"),
                 dcc.Store(id="_mcp_seen_out_rev", storage_type="memory"),
+                dcc.Store(id="_mcp_seen_notes_rev", storage_type="memory"),
             ])
 
         shell = dmc.AppShell(
@@ -621,18 +622,27 @@ class DynamicDash:
                 prevent_initial_call=True,
             )
             def reshape_from_mcp(_n, seen):
-                revision = state.spec_revision
-                # A page that has not polled yet starts from the form it was
-                # built with, not one an agent asked for before it opened.
-                if seen is None or revision <= seen:
-                    return no_update, revision
-                specs = state.peek_pending_specs()
+                specs, revision = state.read_pending_specs(seen)
+                applied = no_update if revision == seen else revision
                 if specs is None:
-                    return no_update, revision
+                    return no_update, applied
                 try:
-                    return render_spec(specs).children, revision
+                    return render_spec(specs).children, applied
                 except Exception:
-                    return no_update, revision
+                    return no_update, applied
+
+            # As the page loads, note where the queues stand, so a change made
+            # before its first poll still shows. Not the form: a new page shows
+            # the agent's current one.
+            @app.callback(
+                Output("_mcp_seen_out_rev", "data", allow_duplicate=True),
+                Output("_mcp_seen_notes_rev", "data", allow_duplicate=True),
+                Input("_mcp_poll", "id"),
+                prevent_initial_call="initial_duplicate",
+            )
+            def page_opened(_id):
+                return (state.pending_outputs.read(None)[1],
+                        state.read_notices(None)[1])
 
             if state.notify_activity:
                 from fast_dash.mcp import agent_notifications
@@ -640,12 +650,15 @@ class DynamicDash:
                 @app.callback(
                     Output("notification-container", "sendNotifications",
                            allow_duplicate=True),
+                    Output("_mcp_seen_notes_rev", "data"),
                     Input("_mcp_poll", "n_intervals"),
+                    State("_mcp_seen_notes_rev", "data"),
                     prevent_initial_call=True,
                 )
-                def drain_agent_notices(_n):                    # #377
-                    notes = state.pop_pending_notices()
-                    return agent_notifications(notes) if notes else no_update
+                def drain_agent_notices(_n, seen):              # #377
+                    notes, revision = state.read_notices(seen)
+                    return (agent_notifications(notes) if notes else no_update,
+                            no_update if revision == seen else revision)
 
             # Output drain: invoke() pushes results into pending_outputs;
             # this drain fans them into the actual output components.
@@ -661,15 +674,14 @@ class DynamicDash:
                     prevent_initial_call=True,
                 )
                 def drain_outputs(_n, seen):
-                    revision = state.pending_outputs.revision
-                    untouched = [no_update] * len(self._outputs_with_ids)
-                    pending = state.pending_outputs.since(seen)
+                    pending, revision = state.pending_outputs.read(seen)
+                    applied = no_update if revision == seen else revision
                     if not pending:
-                        return untouched + [revision]
+                        return [no_update] * len(self._outputs_with_ids) + [applied]
                     return [
                         pending.get(c.id, no_update)
                         for c in self._outputs_with_ids
-                    ] + [revision]
+                    ] + [applied]
 
         # ----- (iii) Run → invoke callback_fn --------------------------------
         if self._outputs_with_ids:
