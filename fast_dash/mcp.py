@@ -73,6 +73,7 @@ import inspect
 import ipaddress
 import json
 import os
+import threading
 import time
 import uuid
 import warnings
@@ -643,6 +644,57 @@ def _notice_assignments(pairs):
     return ", ".join(parts)
 
 
+class PendingQueue(dict):
+    """A queue of agent changes that several browser tabs each get to read.
+
+    A drain no longer takes a change away from the other tabs (#506): every
+    open tab applies an agent's change, so the queue keeps the latest value
+    for each id and counts its writes instead of emptying itself.
+
+    ``revision`` counts writes over the whole queue; ``versions`` says which
+    revision wrote each id. A tab passes the revision it last applied to
+    ``read`` and gets only the ids written after that -- so a field the human
+    edited by hand is not overwritten again by a change they already saw.
+
+    Agents write from other threads than the tabs read from, so a value and its
+    revision always change, and are always read, together under the lock.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.revision: int = 0
+        self.versions: dict[str, int] = {}
+        self._lock = threading.Lock()
+
+    def __setitem__(self, key, value) -> None:
+        with self._lock:
+            super().__setitem__(key, value)
+            self.revision += 1
+            self.versions[key] = self.revision
+
+    def take(self) -> dict[str, Any]:
+        """Empty the queue and return what was in it."""
+        with self._lock:
+            out = dict(self)
+            self.clear()
+            self.versions.clear()
+        return out
+
+    def read(self, seen: int | None) -> tuple[dict[str, Any], int]:
+        """What was written after revision ``seen``, and the revision now.
+
+        ``None`` is a page that just loaded: it gets no earlier changes.
+        """
+        with self._lock:
+            if seen is None:
+                return {}, self.revision
+            return {
+                key: value
+                for key, value in self.items()
+                if self.versions.get(key, 0) > seen
+            }, self.revision
+
+
 class MCPState:
     """Server-side mirror of a fast_dash app's input/output state.
 
@@ -651,8 +703,9 @@ class MCPState:
     safe; ``deque(maxlen=N)`` is thread-safe for ``append``.
 
     MCP tools also write to ``pending_inputs`` / ``pending_specs`` /
-    ``pending_outputs``; a Dash ``dcc.Interval`` drain pops these and applies
-    them to the live UI (v0.2 server -> browser push).
+    ``pending_outputs``; a Dash ``dcc.Interval`` drain reads these and applies
+    them to the live UI (v0.2 server -> browser push). Reading does not consume
+    a change: every open tab gets it (#506).
     """
 
     def __init__(self, history_size: int = 20):
@@ -661,9 +714,9 @@ class MCPState:
         self.history: collections.deque = collections.deque(maxlen=history_size)
         self.full_history: collections.OrderedDict = collections.OrderedDict()
         self._history_size = history_size
-        self.pending_inputs: dict[str, Any] = {}
-        self.pending_specs: list[dict] | None = None
-        self.pending_outputs: dict[str, Any] = {}
+        self.pending_inputs: PendingQueue = PendingQueue()
+        self._pending_form: PendingQueue = PendingQueue()
+        self.pending_outputs: PendingQueue = PendingQueue()
         # The form currently on screen (DynamicDash). Unlike pending_specs
         # (popped by the browser drain), this persists so describe_app can report
         # the form's contract — even after a browser renders it or a different
@@ -678,23 +731,37 @@ class MCPState:
         # agent's edit from their own (#377). Off unless the app turns it on.
         self.notify_activity: bool = False
         self._notices: collections.deque = collections.deque(maxlen=NOTICE_MAX_QUEUED)
+        self._notice_revision: int = 0
+        self._notice_lock = threading.Lock()
 
     @property
     def pending_notices(self) -> list[str]:
-        return [m for _, m in self._notices]
+        return [m for _, _, m in list(self._notices)]
 
     def add_notice(self, message: str) -> None:
         if self.notify_activity:
-            self._notices.append((time.monotonic(), message))
+            with self._notice_lock:
+                self._notice_revision += 1
+                self._notices.append(
+                    (self._notice_revision, time.monotonic(), message))
+
+    def read_notices(self, seen: int | None) -> tuple[list[str], int]:
+        """Fresh notices added after revision ``seen``, and the revision now.
+
+        Like the queues above, reading leaves them for the other tabs (#506),
+        and a page that just loaded (``None``) gets no earlier ones.
+        """
+        cutoff = time.monotonic() - NOTICE_MAX_AGE_S
+        with self._notice_lock:
+            if seen is None:
+                return [], self._notice_revision
+            return [m for rev, ts, m in self._notices
+                    if rev > seen and ts >= cutoff], self._notice_revision
 
     def pop_pending_notices(self) -> list[str]:
         """The queued notices still fresh enough to show, oldest first."""
-        cutoff = time.monotonic() - NOTICE_MAX_AGE_S
-        out = []
-        while self._notices:
-            ts, message = self._notices.popleft()
-            if ts >= cutoff:
-                out.append(message)
+        out, _ = self.read_notices(0)
+        self._notices.clear()
         return out
 
     def set_current_specs(self, specs, keep=()) -> None:
@@ -734,17 +801,38 @@ class MCPState:
             self.full_history.popitem(last=False)
         return idx
 
+    @property
+    def pending_specs(self) -> list[dict] | None:
+        return self._pending_form.get("specs")
+
+    @pending_specs.setter
+    def pending_specs(self, specs: list[dict] | None) -> None:
+        if specs is None:
+            self._pending_form.take()
+        else:
+            self._pending_form["specs"] = specs
+
+    def read_pending_specs(self, seen: int | None) -> tuple[list[dict] | None, int]:
+        """The form a tab at revision ``seen`` has yet to show, and the revision.
+
+        A page that just loaded gets the agent's form while it is still the
+        current one: ``describe_app`` reports that form, and someone opening the
+        page after ``set_form`` would otherwise only see the placeholder.
+        """
+        changes, revision = self._pending_form.read(0 if seen is None else seen)
+        specs = changes.get("specs")
+        if seen is None and specs != self.current_specs:
+            specs = None
+        return specs, revision
+
     def pop_pending_inputs(self) -> dict[str, Any]:
-        out, self.pending_inputs = self.pending_inputs, {}
-        return out
+        return self.pending_inputs.take()
 
     def pop_pending_specs(self) -> list[dict] | None:
-        out, self.pending_specs = self.pending_specs, None
-        return out
+        return self._pending_form.take().get("specs")
 
     def pop_pending_outputs(self) -> dict[str, Any]:
-        out, self.pending_outputs = self.pending_outputs, {}
-        return out
+        return self.pending_outputs.take()
 
 
 # --------------------------------------------------------------------------- #
@@ -2762,13 +2850,13 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
                 _spec_to_component(spec)
             except (TypeError, ValueError) as e:
                 return {"ok": False, "error": f"invalid spec: {e}", "spec": spec}
-        state.pending_specs = specs
         # Keep a persistent copy so describe_app can report the form contract
-        # (pending_specs is popped by the browser drain), and drop mirror values
+        # (pending_specs is only what the browser drain delivers), and drop mirror values
         # for fields this form no longer has — the parent control survives, it
         # isn't part of the form.
         parent = getattr(fd, "parent_control", None) or {}
         state.set_current_specs(specs, keep={parent.get("name")} - {None})
+        state.pending_specs = specs
         display = sum(1 for sp in specs if isinstance(sp, dict) and sp.get("type") in _DISPLAY_ONLY)
         n_fields = len(specs) - display
         state.add_notice(f"An agent rebuilt the form ({n_fields} field"

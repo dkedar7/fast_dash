@@ -19,6 +19,12 @@
   workers and uvicorn.
 
 ### Fixed
+- **An agent's change shows in every open tab** (#506). It reached only the
+  first tab to ask, and with no tab open it waited for the next visitor, who
+  found the agent's inputs and result in their form. A page opened later now
+  starts from the defaults; a `DynamicDash` page shows the agent's current form.
+  `agent_activity="notify"` notices reach every tab too. Thanks to Vaibhav
+  Lalwani (@vaibhav4046) for the fix (#508).
 - **The advice for streaming under gunicorn works again.** The guide and the
   server warning suggested an eventlet worker, which gunicorn 27 no longer has.
   They now give the gevent command.

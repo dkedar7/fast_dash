@@ -21,21 +21,28 @@ def _drain_key(fd):
 
 
 def _poll(fd):
-    """One Interval tick of the browser drain; the notices it sends, if any."""
+    """One Interval tick of the browser drain; the notices it sends, if any.
+
+    One tab, open since before the agent did anything: it keeps the revisions
+    the drain hands back and sends them on its next tick, as the page does (#506).
+    """
     key = _drain_key(fd)
+    seen = fd.__dict__.setdefault("_test_tab", {})
     outs = [{"id": o.split(".")[0], "property": o.split(".")[1].split("@")[0]}
             for o in key.strip(".").split("...")]
-    if not key.startswith(".."):            # a single output is not a list
-        outs = outs[0]
     client = fd.app.server.test_client()
     r = client.post("/_dash-update-component", json={
         "output": key, "outputs": outs,
         "inputs": [{"id": "_mcp_poll", "property": "n_intervals", "value": 1}],
+        "state": [{**st, "value": seen.get(st["id"], 0)}
+                  for st in fd.app.callback_map[key]["state"]],
         "changedPropIds": ["_mcp_poll.n_intervals"]})
     if r.status_code == 204:                 # every output was no_update
         return []
     assert r.status_code == 200, r.data
-    sent = r.get_json()["response"].get("notification-container", {})
+    response = r.get_json()["response"]
+    seen.update({k: v["data"] for k, v in response.items() if k.startswith("_mcp_seen")})
+    sent = response.get("notification-container", {})
     return [n["message"] for n in sent.get("sendNotifications", [])]
 
 
