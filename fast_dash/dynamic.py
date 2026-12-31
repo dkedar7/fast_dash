@@ -524,11 +524,15 @@ class DynamicDash:
             ),
         ]
         if self.mcp_server_enabled:
-            # The MCP drain callback polls this Interval to pop
-            # `_mcp_state.pending_specs` and re-render the form.
-            shell_children.append(
-                dcc.Interval(id="_mcp_poll", interval=500, n_intervals=0)
-            )
+            # The MCP drain callbacks poll this Interval to read
+            # `_mcp_state.pending_specs` and re-render the form. The two
+            # Stores are per tab: each remembers the revision it applied, so
+            # an agent's change reaches every open tab (#506).
+            shell_children.extend([
+                dcc.Interval(id="_mcp_poll", interval=500, n_intervals=0),
+                dcc.Store(id="_mcp_seen_specs_rev", storage_type="memory"),
+                dcc.Store(id="_mcp_seen_out_rev", storage_type="memory"),
+            ])
 
         shell = dmc.AppShell(
             shell_children,
@@ -611,17 +615,24 @@ class DynamicDash:
 
             @app.callback(
                 Output("dyn-form", "children", allow_duplicate=True),
+                Output("_mcp_seen_specs_rev", "data"),
                 Input("_mcp_poll", "n_intervals"),
+                State("_mcp_seen_specs_rev", "data"),
                 prevent_initial_call=True,
             )
-            def reshape_from_mcp(_n):
-                specs = state.pop_pending_specs()
+            def reshape_from_mcp(_n, seen):
+                revision = state.spec_revision
+                # A page that has not polled yet starts from the form it was
+                # built with, not one an agent asked for before it opened.
+                if seen is None or revision <= seen:
+                    return no_update, revision
+                specs = state.peek_pending_specs()
                 if specs is None:
-                    return no_update
+                    return no_update, revision
                 try:
-                    return render_spec(specs).children
+                    return render_spec(specs).children, revision
                 except Exception:
-                    return no_update
+                    return no_update, revision
 
             if state.notify_activity:
                 from fast_dash.mcp import agent_notifications
@@ -643,18 +654,22 @@ class DynamicDash:
                     [
                         Output(c.id, c.component_property, allow_duplicate=True)
                         for c in self._outputs_with_ids
-                    ],
+                    ]
+                    + [Output("_mcp_seen_out_rev", "data")],
                     Input("_mcp_poll", "n_intervals"),
+                    State("_mcp_seen_out_rev", "data"),
                     prevent_initial_call=True,
                 )
-                def drain_outputs(_n):
-                    pending = state.pop_pending_outputs()
+                def drain_outputs(_n, seen):
+                    revision = state.pending_outputs.revision
+                    untouched = [no_update] * len(self._outputs_with_ids)
+                    pending = state.pending_outputs.since(seen)
                     if not pending:
-                        return [no_update] * len(self._outputs_with_ids)
+                        return untouched + [revision]
                     return [
                         pending.get(c.id, no_update)
                         for c in self._outputs_with_ids
-                    ]
+                    ] + [revision]
 
         # ----- (iii) Run → invoke callback_fn --------------------------------
         if self._outputs_with_ids:

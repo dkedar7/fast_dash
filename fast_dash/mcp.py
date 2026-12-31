@@ -624,6 +624,60 @@ def _notice_assignments(pairs):
     return ", ".join(parts)
 
 
+class PendingQueue(dict):
+    """A queue of agent changes that several browser tabs each get to read.
+
+    A drain no longer takes a change away from the other tabs (#506): every
+    open tab applies an agent's change, so the queue keeps the latest value
+    for each id and counts its writes instead of emptying itself.
+
+    ``revision`` counts writes over the whole queue; ``versions`` says which
+    revision wrote each id. A tab passes the revision it last applied back in,
+    and ``since`` returns only the ids written after that -- so a field the
+    human edited by hand is not overwritten again by a change they already saw.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.revision: int = 0
+        self.versions: dict[str, int] = {}
+
+    def __setitem__(self, key, value) -> None:
+        super().__setitem__(key, value)
+        self.revision += 1
+        self.versions[key] = self.revision
+
+    def update(self, *args, **kwargs) -> None:
+        incoming = dict(*args, **kwargs)
+        if not incoming:
+            return
+        super().update(incoming)
+        self.revision += 1
+        for key in incoming:
+            self.versions[key] = self.revision
+
+    def clear(self) -> None:
+        if self:
+            super().clear()
+            self.versions.clear()
+            self.revision += 1
+
+    def reset(self) -> None:
+        """Empty the queue without counting it as a change."""
+        super().clear()
+        self.versions.clear()
+
+    def since(self, revision: int | None) -> dict[str, Any]:
+        """The ids written after ``revision``; ``None`` (a fresh page) gets none."""
+        if revision is None:
+            return {}
+        return {
+            key: value
+            for key, value in self.items()
+            if self.versions.get(key, 0) > revision
+        }
+
+
 class MCPState:
     """Server-side mirror of a fast_dash app's input/output state.
 
@@ -632,8 +686,9 @@ class MCPState:
     safe; ``deque(maxlen=N)`` is thread-safe for ``append``.
 
     MCP tools also write to ``pending_inputs`` / ``pending_specs`` /
-    ``pending_outputs``; a Dash ``dcc.Interval`` drain pops these and applies
-    them to the live UI (v0.2 server -> browser push).
+    ``pending_outputs``; a Dash ``dcc.Interval`` drain reads these and applies
+    them to the live UI (v0.2 server -> browser push). Reading does not consume
+    a change: every open tab gets it (#506).
     """
 
     def __init__(self, history_size: int = 20):
@@ -642,9 +697,10 @@ class MCPState:
         self.history: collections.deque = collections.deque(maxlen=history_size)
         self.full_history: collections.OrderedDict = collections.OrderedDict()
         self._history_size = history_size
-        self.pending_inputs: dict[str, Any] = {}
-        self.pending_specs: list[dict] | None = None
-        self.pending_outputs: dict[str, Any] = {}
+        self.pending_inputs: PendingQueue = PendingQueue()
+        self._pending_specs: list[dict] | None = None
+        self.spec_revision: int = 0
+        self.pending_outputs: PendingQueue = PendingQueue()
         # The form currently on screen (DynamicDash). Unlike pending_specs
         # (popped by the browser drain), this persists so describe_app can report
         # the form's contract — even after a browser renders it or a different
@@ -715,16 +771,42 @@ class MCPState:
             self.full_history.popitem(last=False)
         return idx
 
+    @property
+    def pending_specs(self) -> list[dict] | None:
+        return self._pending_specs
+
+    @pending_specs.setter
+    def pending_specs(self, specs: list[dict] | None) -> None:
+        # A form the agent asked for is a change to deliver; clearing it after
+        # a drain is not. The form is one value, so it needs its own counter.
+        if specs is not None:
+            self.spec_revision += 1
+        self._pending_specs = specs
+
+    def peek_pending_inputs(self) -> dict[str, Any]:
+        """The queued input changes, left in place for the other tabs."""
+        return dict(self.pending_inputs)
+
+    def peek_pending_outputs(self) -> dict[str, Any]:
+        """The queued output changes, left in place for the other tabs."""
+        return dict(self.pending_outputs)
+
+    def peek_pending_specs(self) -> list[dict] | None:
+        """The queued form, left in place for the other tabs."""
+        return self._pending_specs
+
     def pop_pending_inputs(self) -> dict[str, Any]:
-        out, self.pending_inputs = self.pending_inputs, {}
+        out = dict(self.pending_inputs)
+        self.pending_inputs.reset()
         return out
 
     def pop_pending_specs(self) -> list[dict] | None:
-        out, self.pending_specs = self.pending_specs, None
+        out, self._pending_specs = self._pending_specs, None
         return out
 
     def pop_pending_outputs(self) -> dict[str, Any]:
-        out, self.pending_outputs = self.pending_outputs, {}
+        out = dict(self.pending_outputs)
+        self.pending_outputs.reset()
         return out
 
 

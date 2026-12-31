@@ -20,17 +20,25 @@ def _drain_key(fd):
     return keys[0] if keys else None
 
 
-def _poll(fd):
-    """One Interval tick of the browser drain; the notices it sends, if any."""
+def _poll(fd, seen=0):
+    """One Interval tick of the browser drain; the notices it sends, if any.
+
+    ``seen`` is the revision this tab last applied (#506); the drain reads it
+    back as a State, so a hand-built request has to carry it.
+    """
     key = _drain_key(fd)
     outs = [{"id": o.split(".")[0], "property": o.split(".")[1].split("@")[0]}
             for o in key.strip(".").split("...")]
     if not key.startswith(".."):            # a single output is not a list
         outs = outs[0]
     client = fd.app.server.test_client()
+    # Only the drains that carry a per-tab revision take the State.
+    states = fd.app.callback_map[key].get("state", [])
     r = client.post("/_dash-update-component", json={
         "output": key, "outputs": outs,
         "inputs": [{"id": "_mcp_poll", "property": "n_intervals", "value": 1}],
+        "state": [{"id": "_mcp_seen_rev", "property": "data", "value": seen}]
+        if states else [],
         "changedPropIds": ["_mcp_poll.n_intervals"]})
     if r.status_code == 204:                 # every output was no_update
         return []

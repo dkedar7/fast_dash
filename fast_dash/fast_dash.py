@@ -1670,10 +1670,11 @@ class FastDash(ChatAppMixin):
         live browser state.
 
         **Drain** (server → browser, v0.2): a ``dcc.Interval``-driven
-        callback that pops ``state.pending_inputs`` every 500ms and
+        callback that reads ``state.pending_inputs`` every 500ms and
         fans the values back out to the corresponding input components.
         Agent calls to ``set_input`` / ``set_inputs`` become visible in
-        the live UI within that window.
+        the live UI within that window -- in every open tab, each of which
+        remembers the revision it last applied (#506).
 
         Single-function mode only — multi-function and steps modes skip
         MCP entirely.
@@ -1687,7 +1688,14 @@ class FastDash(ChatAppMixin):
         # because the existing root (MantineProvider) needed to stay
         # the top-level node.
         root = self.app.layout
-        injected = [dcc.Store(id="_mcp_mirror_store")]
+        injected = [
+            dcc.Store(id="_mcp_mirror_store"),
+            # Per tab, the revision of each drain it has applied (#506).
+            # storage_type="memory" keeps it to one tab, so a tab that reads a
+            # change no longer hides it from the others.
+            dcc.Store(id="_mcp_seen_rev", storage_type="memory"),
+            dcc.Store(id="_mcp_seen_out_rev", storage_type="memory"),
+        ]
         if not self._backend:
             # Flask: a polling Interval drives the server -> browser drain.
             # On an ASGI backend we push in real time via a persistent
@@ -1757,17 +1765,22 @@ class FastDash(ChatAppMixin):
             [
                 Output(c.id, c.component_property, allow_duplicate=True)
                 for c in self.inputs_with_ids
-            ] + notice_out,
+            ] + notice_out + [Output("_mcp_seen_rev", "data")],
             Input("_mcp_poll", "n_intervals"),
+            State("_mcp_seen_rev", "data"),
             prevent_initial_call=True,
         )
-        def _mcp_drain(_n):
-            pending = state.pop_pending_inputs()
+        def _mcp_drain(_n, seen):
+            revision = state.pending_inputs.revision
+            # A tab that has not polled yet is a page that just loaded: it
+            # starts from the defaults instead of replaying a change made
+            # before it opened (#506).
+            pending = state.pending_inputs.since(seen)
             if not pending:
                 values = [no_update] * len(self.inputs_with_ids)
             else:
                 values = [pending.get(c.id, no_update) for c in self.inputs_with_ids]
-            return values + _notices()
+            return values + _notices() + [revision]
 
         # Output drain: invoke() → state.pending_outputs → browser output
         # components. Lets agent-triggered callbacks render in the live UI.
@@ -1787,15 +1800,19 @@ class FastDash(ChatAppMixin):
                 # still had at `visibility: hidden` until someone clicked Run
                 # once. Clearing it here makes "agent drives, human watches"
                 # true on a freshly-loaded page. (issue #164)
-                + [Output("output-group-col", "className", allow_duplicate=True)],
+                + [Output("output-group-col", "className", allow_duplicate=True)]
+                + [Output("_mcp_seen_out_rev", "data")],
                 Input("_mcp_poll", "n_intervals"),
+                State("_mcp_seen_out_rev", "data"),
                 prevent_initial_call=True,
             )
-            def _mcp_drain_outputs(_n):
-                pending = state.pop_pending_outputs()
+            def _mcp_drain_outputs(_n, seen):
+                revision = state.pending_outputs.revision
+                untouched = [no_update] * (len(self.outputs_with_ids) + 1)
+                pending = state.pending_outputs.since(seen)
                 if not pending:
-                    return [no_update] * (len(self.outputs_with_ids) + 1)
-                return self._mcp_apply_output_transforms(pending) + [""]
+                    return untouched + [revision]
+                return self._mcp_apply_output_transforms(pending) + [""] + [revision]
 
     def _register_mcp_ws_drain(self):
         """Real-time server -> browser push over a persistent WebSocket.
@@ -1818,18 +1835,27 @@ class FastDash(ChatAppMixin):
         @self.app.callback(websocket=True, persistent=True)
         async def _mcp_ws_drain():
             ws = ctx.websocket
+            # One connection per open tab, so its own record of what it has
+            # applied is what lets every tab see an agent's change (#506).
+            # A page that connects now starts from the defaults rather than
+            # replaying a change made before it opened.
+            applied_in = state.pending_inputs.revision
+            applied_out = state.pending_outputs.revision
             while not ws.is_shutdown:
-                pend_in = state.pop_pending_inputs()
-                for cid, value in pend_in.items():
-                    set_props(cid, {input_props.get(cid, "value"): value})
+                pend_in = state.pending_inputs.since(applied_in)
+                if pend_in:
+                    applied_in = state.pending_inputs.revision
+                    for cid, value in pend_in.items():
+                        set_props(cid, {input_props.get(cid, "value"): value})
 
                 notes = state.pop_pending_notices()             # #377
                 if notes:
                     set_props("notification-container",
                               {"sendNotifications": agent_notifications(notes)})
 
-                pend_out = state.pop_pending_outputs()
+                pend_out = state.pending_outputs.since(applied_out)
                 if pend_out:
+                    applied_out = state.pending_outputs.revision
                     transformed = self._mcp_apply_output_transforms(pend_out)
                     for c, val in zip(self.outputs_with_ids, transformed):
                         if val is not no_update:
