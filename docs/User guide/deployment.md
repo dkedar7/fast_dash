@@ -55,6 +55,10 @@ It prints the installed `fast-dash`, `dash` and component-library versions,
 the React version Dash serves, and the fix for any clash it knows about. It
 exits with status 1 when it finds one, so you can run it in a container build.
 
+For a `stream=True` app, `fastdash doctor --stream http://127.0.0.1:8080/`
+checks that updates reach a client while the callback runs; see
+[Streaming and chat apps](#streaming-and-chat-apps).
+
 For an app built with `mcp_server=True`, `fastdash doctor --mcp
 http://127.0.0.1:8080/mcp` checks the running app's agent surface the way an
 MCP client sees it, and exits with status 1 if an agent couldn't drive it.
@@ -137,6 +141,25 @@ You will be asked to choose a few different settings for your deployment. Read G
 
 That's it! Google Cloud will build your app inside a Docker container and display the URL once it's ready. The entire operation can take upto five minutes for simple applications. The build time highly depends on the complexity of your app and the number of dependencies.
 
+## Networks without internet access
+
+The browser loading a Fast Dash app fetches some of the app's look from
+public hosts. The app's own server needs none of them, so a firewalled,
+intranet or air-gapped deployment still starts and answers HTTP 200, but the
+page looks broken and nothing logs a warning:
+
+| Host | What it serves | Without it |
+|---|---|---|
+| `cdn.jsdelivr.net` | The theme's CSS (Bootswatch; `theme=`, default `JOURNAL`) | The page is unstyled, and side-by-side outputs stack in one column |
+| `api.iconify.design`, with `api.simplesvg.com` and `api.unisvg.com` as fallbacks | Icons: theme toggle, inputs and sidebar toggles, footer links, chat send and stop | Icons are blank |
+| `fonts.googleapis.com`, `fonts.gstatic.com` | The Inter font | The system font is used instead; nothing breaks |
+
+Fast Dash has no self-hosted mode yet ([#455](https://github.com/dkedar7/fast_dash/issues/455)).
+Until it does, make sure browsers that open the app can reach those hosts,
+for example by allowing them through the proxy. The requests come from the
+user's browser, not from the server, so it's the users' network that needs
+access, wherever the app runs.
+
 ## Streaming and chat apps
 
 Apps built with `stream=True` or `chat=` push each update to the browser
@@ -161,10 +184,41 @@ server = app.server
 CMD exec uvicorn app:server --host 0.0.0.0 --port $PORT
 ```
 
-To stay on Flask, run gunicorn with a single eventlet or gevent worker, as
-the [Flask-SocketIO deployment guide](https://flask-socketio.readthedocs.io/en/latest/deployment.html)
-describes. `app.run()` uses a socket.io-aware server, which is why streaming
+To stay on Flask, run gunicorn with a single gevent worker:
+
+```bash
+pip install gunicorn gevent
+gunicorn -k gevent --workers 1 app:server
+```
+
+Keep `eventlet` out of that environment: socket.io picks it over gevent, and
+the Run then hangs. (gunicorn 27 has no eventlet worker any more.)
+`gunicorn --threads 8 --workers 1 app:server` also streams, as long as neither
+gevent nor eventlet is installed. `app.run()` uses a socket.io-aware server, which is why streaming
 works locally either way.
+
+To check that a running app really streams, point `fastdash doctor --stream`
+at it. It connects the way the page does (socket.io on Flask, the WebSocket on
+the FastAPI backend), presses Run once with the inputs' current values, and
+counts the updates that arrive while the Run is still in flight:
+
+```console
+$ fastdash doctor --stream http://127.0.0.1:8080/
+Connecting to http://127.0.0.1:8080/ ...
+  transport        OK   socket.io (Flask backend), socket L-Tbua8nQS-tYtsyAAAF
+  run              OK   Run returned HTTP 200 after 1.23s
+  streaming        OK   3 updates arrived while the Run was in flight, 0.027s to 0.83s (tick 1
+ / tick 1
+tick 2
+ / ...)
+Streaming wire healthy.
+```
+
+It exits with status 1 and names the likely fix when only the final output
+arrives, or when the Run never returns while the socket is open, as under a
+single sync worker. `--json` prints every update with its timing. It runs your
+function once, so point it at an app where that's safe. Chat apps (`chat=`)
+aren't covered yet.
 
 ## Deploying an app with `mcp_server=True`
 

@@ -471,10 +471,10 @@ def _jsonify_for_mcp(value):
     except Exception:
         pass
 
-    # Pandas DataFrame
+    # Pandas tables
     try:
         import pandas as pd
-        if isinstance(value, pd.DataFrame):
+        if isinstance(value, (pd.DataFrame, pd.Series)):
             value = _with_index(value)                           # #477
             return {
                 # Same token as the summary (_summarize_for_history) and as
@@ -591,7 +591,7 @@ def _output_for_mcp(value, cap=MCP_OUTPUT_CAP):
     if out is None:
         try:
             import pandas as pd
-            if isinstance(value, pd.DataFrame):
+            if isinstance(value, (pd.DataFrame, pd.Series)):
                 value = _with_index(value)                       # #477
                 head = value.head(100)
                 out = {
@@ -798,7 +798,7 @@ NO_SOCKET_MESSAGE = (
     "happens under a plain 'gunicorn app:server' deploy: gunicorn's default "
     "sync worker cannot serve socket.io. Build the app with backend='fastapi' "
     "and serve it with 'uvicorn app:server' (pip install 'fast-dash[fastapi]'), "
-    "or run gunicorn with a single eventlet or gevent worker. See "
+    "or run gunicorn with a single gevent worker (-k gevent). See "
     "'Streaming and chat apps' in the deployment guide."
 )
 
@@ -879,7 +879,7 @@ def _summarize_for_history(value):
 
     try:
         import pandas as pd
-        if isinstance(value, pd.DataFrame):
+        if isinstance(value, (pd.DataFrame, pd.Series)):
             value = _with_index(value)                           # #477
             return {
                 "type": "DataFrame",
@@ -1234,6 +1234,10 @@ def _with_index(df):
     showed numbers with nothing saying which row was which. An unnamed integer
     index (the default, or what filtering and sorting leave) stays hidden.
     """
+    if isinstance(df, pd.Series):
+        # A single-column groupby returns a Series (#490). Match the string
+        # column IDs used by the table even when the Series name is numeric.
+        df = df.to_frame(name="value" if df.name is None else str(df.name))
     try:
         idx = df.index
         if idx.nlevels == 1 and idx.name is None and (
@@ -1277,7 +1281,7 @@ def _as_child_component(value):
             return dcc.Graph(figure=value, style=dict(height="100%", width="100%"))
     except ImportError:
         pass
-    if isinstance(value, pd.DataFrame):
+    if isinstance(value, (pd.DataFrame, pd.Series)):
         value = _with_index(value)                               # #477
         return dash.dash_table.DataTable(
             data=value.to_dict(orient="records"),
@@ -1367,7 +1371,8 @@ def _get_transform_function(output, tag, component_id, counter, partial_update=F
     subclass = type(output)
     _transform_mapper = {plt.Figure: _mpl_to_b64,
                          PIL.Image.Image: _pil_to_b64,
-                         pd.DataFrame: _df_records}
+                         pd.DataFrame: _df_records,
+                         pd.Series: _df_records}
 
     for class_ in _transform_mapper:
         if issubclass(subclass, class_):

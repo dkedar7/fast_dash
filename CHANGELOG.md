@@ -1,3 +1,41 @@
+# Release
+
+## Unreleased
+
+### Added
+- **Type to filter a long dropdown** (#500). A single-select with more than
+  10 options, and every `depends_on` dropdown, is now searchable, as the
+  multi-select already was.
+- **`fastdash doctor --stream URL`** (#352) checks that a deployed
+  `stream=True` app really streams. It connects the way the page does, presses
+  Run once, counts the updates that arrive while the function runs, and names
+  the fix when none do. Checked against gunicorn's sync, threaded and gevent
+  workers and uvicorn.
+
+### Fixed
+- **The advice for streaming under gunicorn works again.** The guide and the
+  server warning suggested an eventlet worker, which gunicorn 27 no longer has.
+  They now give the gevent command.
+- **Picking the option a dropdown already shows keeps it** (#499). It blanked
+  the field and the next Run passed `None` to an input that isn't
+  `Optional`. An `Optional` dropdown has a clear button instead, whatever its
+  default. Over MCP, `null` is rejected for a dropdown that can't be empty.
+  Thanks to Vaibhav Lalwani (@vaibhav4046) for the fix (#501).
+- **A pandas Series shows as a table** (#490), in the browser, in chat and
+  over MCP. `df.groupby("city")["sales"].sum()` returned from a
+  `-> pd.DataFrame` function gave an empty table with no error. Thanks to
+  @Debykyl88 for the fix (#491), and to Vaibhav Lalwani, who sent one too
+  (#502).
+
+Thanks also to @ateeqrehman8-mkt, whose PR (#474) worked out the same required
+input check that shipped in 0.7.49.
+
+### Documentation
+- **Which public hosts an app's page needs** (#455). The deployment guide
+  lists them (jsdelivr for the theme CSS, the Iconify API for icons, Google
+  Fonts for Inter) and what breaks without each, for firewalled and
+  air-gapped deployments.
+
 # Release 0.7.53
 
 ## 0.7.53 (2026-12-29)
@@ -155,6 +193,14 @@
   leaving a `with` block) now removes that app's tools from the registry and
   frees the slot. The `RuntimeError` says how, and the testing docs show the
   `with` form and a pytest fixture.
+
+## Unreleased
+
+### Documentation
+- **Which public hosts an app's page needs** (#455). The deployment guide
+  lists them (jsdelivr for the theme CSS, the Iconify API for icons, Google
+  Fonts for Inter) and what breaks without each, for firewalled and
+  air-gapped deployments.
 
 ## 0.7.44 (2026-12-19)
 
