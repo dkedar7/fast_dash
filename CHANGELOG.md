@@ -38,7 +38,6 @@
   `-> pd.DataFrame` function gave an empty table with no error. Thanks to
   @Debykyl88 for the fix (#491), and to Vaibhav Lalwani, who sent one too
   (#502).
-
 - **`DateTimeInput` keeps the time.** As a type hint it passed only the date.
   It now passes a `datetime.datetime`, as a `datetime.datetime` hint does.
 - **Smaller fixes** (#468). A `DateRange` with only its first date says it needs
