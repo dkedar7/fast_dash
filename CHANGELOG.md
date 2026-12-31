@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Added
+- **`async def` callbacks** (#489), including async generators, work like any
+  other function: in the browser, with `stream=True`, in chat, steps and
+  multi-function apps, `DynamicDash`, and over MCP. They used to show a blank
+  output. They share one event loop, so an `httpx.AsyncClient` or LLM client
+  created once keeps working between runs. Thanks to Anjali Gupta
+  (@anjalisrgi) for the work (#492).
 - **Type to filter a long dropdown** (#500). A single-select with more than
   10 options, and every `depends_on` dropdown, is now searchable, as the
   multi-select already was.
