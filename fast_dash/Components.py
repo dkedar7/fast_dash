@@ -2181,7 +2181,7 @@ DateTimeInput = Fastify(
         style={"width": "100%"},
     ),
     component_property="value",
-    tag="Date",
+    tag="Timestamp",
 )
 
 ColorInput = Fastify(

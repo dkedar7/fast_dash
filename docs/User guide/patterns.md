@@ -63,6 +63,40 @@ example, "Text is required." and doesn't call the function. Give it a default,
 or hint it `Optional[T]` to receive `None` instead.
 
 
+### What your function receives
+
+Your function gets ordinary Python values, whether a person clicks Run or an
+agent calls it:
+
+| Input | Your function gets | Example |
+|---|---|---|
+| `str`, `PasswordInput`, a color | `str` | `"hello"`, `"#1c7ed6"` |
+| `int`, `float`, a slider | a number | `3`, `1.5` |
+| `bool` | `bool` | `True` |
+| A dropdown (`Literal`, or a list of options) | the chosen option | `"USA"`, or `2` for `Literal[1, 2]` |
+| An `Enum` | the member | `Color.RED` |
+| `list`, a multi-select | a `list` | `["USA", "Canada"]` |
+| `datetime.date`, `DateInput` | `datetime.date` | `datetime.date(2026, 12, 10)` |
+| `datetime.datetime`, `DateTimeInput` | `datetime.datetime` | `datetime.datetime(2026, 12, 10, 14, 30)` |
+| `DateRange` | a `list` of two ISO date strings, start and end | `["2026-12-10", "2026-12-13"]` |
+| `PIL.Image.Image`, `UploadImage` | a PIL image | |
+| `pd.DataFrame` | the parsed CSV | |
+| `Upload` | a `data:<mime>;base64,...` string | see below |
+
+To work with a `DateRange` as dates, convert both ends:
+
+```python
+from datetime import date
+from fast_dash import FastDash, DateRange
+
+def nights(stay: DateRange) -> int:
+    start, end = (date.fromisoformat(day) for day in stay)
+    total = (end - start).days
+    return total
+
+FastDash(callback_fn=nights).run()
+```
+
 ### Reading an uploaded file
 
 An `Upload` input passes your function the file's contents as a string of the

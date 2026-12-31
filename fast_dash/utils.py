@@ -1204,7 +1204,7 @@ def _make_download_children(download_dict, component_id):
     fires when the user explicitly clicks.
     """
     if download_dict is None:
-        return html.Div("No download available", style={"color": "#868e96", "fontSize": "13px"})
+        return html.Div("No download available", className="fd-download", style={"color": "#868e96", "fontSize": "13px"})
     download_dict = _download_payload(download_dict)
 
     filename = download_dict.get("filename", "download.txt")
@@ -1223,7 +1223,7 @@ def _make_download_children(download_dict, component_id):
             size="sm",
             fullWidth=True,
         ),
-    ])
+    ], className="fd-download")
 
 
 def _with_index(df):
@@ -1714,6 +1714,12 @@ def _check_required_inputs(fn, values, comps=None, prefix="", names=None):
         if value is None and p is not None and _is_required_param(fn, p):
             labels.append(_input_display_label(
                 name, comps[i] if i < len(comps) else None, prefix))
+        elif (isinstance(value, (list, tuple)) and None in value and p is not None
+              and getattr(comps[i] if i < len(comps) else None, "type", None) == "range"
+              and not _accepts_none(fn, p)):
+            # A DateRange with only its first date picked is [start, None] (#468).
+            label = _input_display_label(name, comps[i], prefix)
+            raise MissingInputError(f"{label} needs both a start and an end date.")
     if labels:
         raise MissingInputError(_missing_input_message(labels))
 

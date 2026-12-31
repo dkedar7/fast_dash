@@ -67,6 +67,7 @@ import binascii
 import collections
 import contextvars
 import datetime
+import difflib
 import functools
 import hmac
 import inspect
@@ -589,6 +590,8 @@ def _install_flask_progress_stream(fd, mcp_path):
 
 AGENT_ACTIVITY_MODES = (None, "notify")
 NOTICE_VALUE_MAX_CHARS = 40
+# A rejected dropdown value lists every option up to this many (#468).
+OPTIONS_IN_ERROR_MAX = 20
 NOTICE_MAX_INPUTS = 4
 # A notice is news only while it is fresh: with no browser open nothing drains
 # the queue, so it keeps only the newest few and a page loaded later doesn't
@@ -1841,7 +1844,7 @@ _OUTPUT_KIND = {
     "H1": ("Text", "string"),
     "Div": ("Text", "string"),
     "Img": ("Image", "string"),
-    "Download": ("Download", "string"),
+    "Download": ("Download", "object"),    # {"content", "filename"}
 }
 
 
@@ -1877,6 +1880,8 @@ def _output_kind(comp):
     carries ``None``. Nothing serialized it before #152, so nobody noticed. The
     rendered component is always present and always honest.
     """
+    if getattr(comp, "tag", None) == "Download":     # an html.Div until a run fills it
+        return _OUTPUT_KIND["Download"]
     name = type(getattr(comp, "component", comp)).__name__
     return _OUTPUT_KIND.get(name, (name, "object"))
 
@@ -2040,6 +2045,27 @@ def _cannot_be_empty(fd, component_id):
     return False
 
 
+def _options_text(options, value=None):
+    """The allowed options for an error message, cut to the closest few (#468).
+
+    Listing all 4,137 made one typo cost an agent as much as ``describe_app``.
+    """
+    options = list(options)
+    if len(options) <= OPTIONS_IN_ERROR_MAX:
+        return str(options)
+    wanted = value if isinstance(value, (list, tuple)) else [value]
+    by_text = {str(o).lower(): o for o in options}
+    close = []
+    for v in wanted[:3]:
+        text = str(v).lower()
+        hits = [t for t in by_text if text and text in t][:5]
+        hits += difflib.get_close_matches(text, by_text, n=5, cutoff=0.5)
+        close += [by_text[t] for t in dict.fromkeys(hits)][:5]
+    close = list(dict.fromkeys(close))
+    shown = f"closest: {close}" if close else f"for example: {options[:5]}"
+    return f"({shown}; describe_app lists all {len(options)})"
+
+
 def _option_error(fd, component_id, value, snapshot, state=None):
     """Reject a value the UI could never produce, else None.
 
@@ -2068,16 +2094,16 @@ def _option_error(fd, component_id, value, snapshot, state=None):
                 # A MultiSelect emits a list, never a bare option -- a str here
                 # would be iterated character by character (#270, the mirror
                 # of #267).
-                return f"expected an array of options from {options}, got {type(value).__name__} ({value!r})"
+                return f"expected an array of options from {_options_text(options, value)}, got {type(value).__name__} ({value!r})"
             if isinstance(value, (list, tuple)) and entry.get("type") != "array":
                 # A single-select emits one option, never a list -- not even a
                 # one-element one. Only a MultiSelect (type "array") takes a
                 # list; this is #150's type check for the dropdowns (#267).
-                return f"expected a single value from {options}, got an array {list(value)!r}"
+                return f"expected a single value from {_options_text(options, value)}, got an array {list(value)!r}"
             if isinstance(value, (list, tuple)):
                 bad = [v for v in value if v not in options]
                 if bad:
-                    return f"value(s) {bad} not in allowed options {options}"
+                    return f"value(s) {bad} not in allowed options {_options_text(options, bad)}"
                 return None
             if value not in options:
                 # The widget carries strings but the hint promises the member —
@@ -2094,7 +2120,7 @@ def _option_error(fd, component_id, value, snapshot, state=None):
                     _ctag = None
                 if _ctag == "Literal" and str(value) in options:
                     return None
-                return f"value {value!r} not in allowed options {options}"
+                return f"value {value!r} not in allowed options {_options_text(options, value)}"
             return None
         bad_type = _type_error(entry, value)
         if bad_type:
