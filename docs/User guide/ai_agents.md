@@ -349,8 +349,10 @@ then held to.
 invoke(inputs={"n": 12, "color": "#2f9e44"})
 ```
 
-Agent mutations are reflected in the **live browser** within ~500 ms (no
+Agent mutations are reflected in **every open tab** within ~500 ms (no
 reload), so a human watching the page sees what the agent does.
+A page opened later starts from the defaults; a `DynamicDash` page shows the
+form the agent built last.
 
 Each change also shows a short notice in the corner of the page, so the human
 can tell the agent's edit from their own: "An agent set n = 42", "An agent is
