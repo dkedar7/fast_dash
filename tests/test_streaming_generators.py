@@ -9,6 +9,7 @@
      steps, DynamicDash, chat sidecar, and MCP modes.
 """
 import asyncio
+import concurrent.futures
 import contextvars
 import json
 import threading
@@ -556,3 +557,54 @@ def test_drain_generator_reuses_httpx_async_client_across_runs():
         ]
     finally:
         _drain_generator(client.aclose())
+
+
+def _finishes(fn, seconds=20):
+    """Run ``fn`` in a thread so a deadlock fails the test instead of hanging it."""
+    out = []
+
+    def target():
+        try:
+            out.append(fn())
+        except BaseException as exc:  # noqa: BLE001 - the outcome is the result
+            out.append(exc)
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    assert out, "the call never finished"
+    return out[0]
+
+
+async def _ok() -> str:
+    await asyncio.sleep(0)
+    return "ok"
+
+
+def test_sys_exit_in_an_async_callback_reaches_the_caller():
+    async def quits():
+        raise SystemExit(3)
+
+    assert isinstance(_finishes(lambda: _drain_generator(quits())), SystemExit)
+    assert _finishes(lambda: _drain_generator(_ok())) == "ok"
+
+
+def test_an_async_callback_can_run_another_one():
+    async def outer():
+        return _drain_generator(_ok())
+
+    assert _finishes(lambda: _drain_generator(outer())) == "ok"
+
+
+def test_concurrent_first_runs_share_one_event_loop(monkeypatch):
+    from fast_dash import utils
+
+    monkeypatch.setattr(utils, "_ASYNC_LOOP", None)
+    monkeypatch.setattr(utils, "_ASYNC_LOOP_THREAD", None)
+
+    async def which():
+        return id(asyncio.get_running_loop())
+
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        loops = set(pool.map(lambda _: _drain_generator(which()), range(16)))
+    assert len(loops) == 1

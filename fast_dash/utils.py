@@ -1863,6 +1863,7 @@ async def _drain_async_result(result, push=None):
 _ASYNC_LOOP_LOCK = threading.Lock()
 _ASYNC_LOOP = None
 _ASYNC_LOOP_THREAD = None
+_ASYNC_TASKS = set()
 
 
 def _get_async_loop():
@@ -1873,24 +1874,21 @@ def _get_async_loop():
     across repeated Runs instead of failing with ``Event loop is closed``.
     """
     global _ASYNC_LOOP, _ASYNC_LOOP_THREAD
-    if _ASYNC_LOOP is not None and _ASYNC_LOOP.is_running():
-        return _ASYNC_LOOP
     with _ASYNC_LOOP_LOCK:
-        if _ASYNC_LOOP is not None and _ASYNC_LOOP.is_running():
+        # Ask the thread, not the loop: in a forked server worker the copied
+        # loop still says it is running, but its thread did not survive.
+        if _ASYNC_LOOP_THREAD is not None and _ASYNC_LOOP_THREAD.is_alive():
             return _ASYNC_LOOP
         loop = asyncio.new_event_loop()
-        ready = threading.Event()
 
         def _loop_main():
             asyncio.set_event_loop(loop)
-            ready.set()
             loop.run_forever()
 
         thread = threading.Thread(
             target=_loop_main, name="fast-dash-async-loop", daemon=True
         )
         thread.start()
-        ready.wait()
         _ASYNC_LOOP = loop
         _ASYNC_LOOP_THREAD = thread
         return loop
@@ -1899,26 +1897,32 @@ def _get_async_loop():
 def _run_async_coro(coro_fn, *args, **kwargs):
     """Run an async helper on the shared background loop, preserving contextvars."""
     ctx = contextvars.copy_context()
+
+    if threading.current_thread() is _ASYNC_LOOP_THREAD:
+        # An async callback called sync code that runs another one. Waiting here
+        # for the loop we are blocking would never end, so use a loop of its own.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(
+                ctx.run, lambda: asyncio.run(coro_fn(*args, **kwargs))
+            ).result()
+
     loop = _get_async_loop()
     done = concurrent.futures.Future()
 
-    def _schedule():
+    async def _run():
+        # Every outcome goes to the caller. SystemExit and KeyboardInterrupt
+        # would otherwise stop the shared loop and leave the caller waiting.
         try:
-            coro = ctx.run(coro_fn, *args, **kwargs)
-            task = ctx.run(loop.create_task, coro)
-        except BaseException as exc:
+            result = await coro_fn(*args, **kwargs)
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the caller
             done.set_exception(exc)
-            return
+        else:
+            done.set_result(result)
 
-        def _on_done(finished):
-            if finished.cancelled():
-                done.cancel()
-            elif (exc := finished.exception()) is not None:
-                done.set_exception(exc)
-            else:
-                done.set_result(finished.result())
-
-        task.add_done_callback(_on_done)
+    def _schedule():
+        task = ctx.run(loop.create_task, _run())
+        _ASYNC_TASKS.add(task)  # the loop itself only keeps a weak reference
+        task.add_done_callback(_ASYNC_TASKS.discard)
 
     loop.call_soon_threadsafe(_schedule)
     return done.result()
