@@ -205,7 +205,7 @@ The package exports ready-to-use Fast Dash components you can pass directly as `
 | `NumberInput`, `Slider` | input | Numeric with optional bounds |
 | `Switch` | input | Toggle (True / False) |
 | `MultiSelect` | input | Multi-select dropdown |
-| `DateInput`, `DateRange` | input | Single date / date range picker |
+| `DateInput`, `DateRange` | input | Single date / date range picker (`DateRange` passes two ISO date strings) |
 | `DateTimeInput` | input | Date-and-time picker |
 | `ColorInput` | input | Color picker, returns hex |
 | `Upload`, `UploadImage` | input | File / image upload (`Upload` passes a `data:<mime>;base64,...` string) |

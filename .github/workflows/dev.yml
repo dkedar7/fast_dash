@@ -54,6 +54,9 @@ jobs:
   publish_dev_build:
     # if test failed, we should not publish
     needs: test
+    # A pull request from a fork can't use the publishing token, so this job
+    # always failed there and made a contributor's green tests look broken.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v2

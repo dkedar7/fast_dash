@@ -174,6 +174,7 @@
 .fd-output-body:has(.fd-output-content p) .fd-output-placeholder,
 .fd-output-body:has(.fd-output-content li) .fd-output-placeholder,
 .fd-output-body:has(.fd-output-content pre) .fd-output-placeholder,
+.fd-output-body:has(.fd-output-content .fd-download) .fd-output-placeholder,
 .fd-output-body:has(.fd-output-content h1, .fd-output-content h2, .fd-output-content h3) .fd-output-placeholder {
   display: none;
 }

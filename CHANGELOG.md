@@ -38,11 +38,19 @@
   `-> pd.DataFrame` function gave an empty table with no error. Thanks to
   @Debykyl88 for the fix (#491), and to Vaibhav Lalwani, who sent one too
   (#502).
+- **`DateTimeInput` keeps the time.** As a type hint it passed only the date.
+  It now passes a `datetime.datetime`, as a `datetime.datetime` hint does.
+- **Smaller fixes** (#468). A `DateRange` with only its first date says it needs
+  both, instead of failing inside your function. A `Download` output no longer
+  shows "Run to see results" under its button, and `describe_app` lists it as a
+  `Download` object. Over MCP, a rejected value in a long dropdown gets the
+  closest options and a count, not all of them.
 
 Thanks also to @ateeqrehman8-mkt, whose PR (#474) worked out the same required
 input check that shipped in 0.7.49.
 
 ### Documentation
+- **What each input passes to your function**, in one table in the usage guide.
 - **Which public hosts an app's page needs** (#455). The deployment guide
   lists them (jsdelivr for the theme CSS, the Iconify API for icons, Google
   Fonts for Inter) and what breaks without each, for firewalled and
