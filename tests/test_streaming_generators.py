@@ -507,3 +507,52 @@ def test_async_def_works_with_dynamic_dash_multi_function_and_steps():
         },
     )
     assert sr.status_code == 200 and "step1:ready" in json.dumps(sr.get_json())
+
+
+def test_drain_generator_reuses_single_background_event_loop_across_runs():
+    seen_loops = []
+    client_state = {"loop": None}
+
+    async def fetch(step: int) -> str:
+        loop = asyncio.get_running_loop()
+        seen_loops.append(loop)
+        if client_state["loop"] is None:
+            client_state["loop"] = loop
+        elif client_state["loop"] is not loop or client_state["loop"].is_closed():
+            raise RuntimeError("Event loop changed or closed between runs")
+        await asyncio.sleep(0)
+        return f"ok:{step}"
+
+    assert [_drain_generator(fetch(i)) for i in range(3)] == ["ok:0", "ok:1", "ok:2"]
+    assert len({id(lp) for lp in seen_loops}) == 1
+    assert not seen_loops[0].is_closed()
+
+    async def call_inside_running_loop():
+        return _drain_generator(fetch(3))
+
+    assert asyncio.run(call_inside_running_loop()) == "ok:3"
+    assert len({id(lp) for lp in seen_loops}) == 1
+
+
+def test_drain_generator_reuses_httpx_async_client_across_runs():
+    httpx = pytest.importorskip("httpx")
+    calls = 0
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, text=f"reply-{calls}")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    async def fetch() -> str:
+        return (await client.get("https://example.test/ping")).text
+
+    try:
+        assert [_drain_generator(fetch()) for _ in range(3)] == [
+            "reply-1",
+            "reply-2",
+            "reply-3",
+        ]
+    finally:
+        _drain_generator(client.aclose())

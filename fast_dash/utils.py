@@ -3,6 +3,7 @@ Utility functions
 """
 import asyncio
 import base64
+import concurrent.futures
 import contextvars
 import copy
 import datetime
@@ -10,7 +11,7 @@ import functools
 import inspect
 import json
 import numbers
-from concurrent.futures import ThreadPoolExecutor
+import threading
 from io import BytesIO
 
 import dash
@@ -1859,16 +1860,68 @@ async def _drain_async_result(result, push=None):
     return result
 
 
-def _run_async_coro(coro_fn, *args, **kwargs):
-    """Run an async helper synchronously, safe inside an active event loop."""
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro_fn(*args, **kwargs))
+_ASYNC_LOOP_LOCK = threading.Lock()
+_ASYNC_LOOP = None
+_ASYNC_LOOP_THREAD = None
 
+
+def _get_async_loop():
+    """Return a long-lived daemon event loop shared by async callbacks.
+
+    Running every async callback on one loop keeps clients that bind to the
+    loop on first use (such as ``httpx.AsyncClient`` or LLM SDK clients) alive
+    across repeated Runs instead of failing with ``Event loop is closed``.
+    """
+    global _ASYNC_LOOP, _ASYNC_LOOP_THREAD
+    if _ASYNC_LOOP is not None and _ASYNC_LOOP.is_running():
+        return _ASYNC_LOOP
+    with _ASYNC_LOOP_LOCK:
+        if _ASYNC_LOOP is not None and _ASYNC_LOOP.is_running():
+            return _ASYNC_LOOP
+        loop = asyncio.new_event_loop()
+        ready = threading.Event()
+
+        def _loop_main():
+            asyncio.set_event_loop(loop)
+            ready.set()
+            loop.run_forever()
+
+        thread = threading.Thread(
+            target=_loop_main, name="fast-dash-async-loop", daemon=True
+        )
+        thread.start()
+        ready.wait()
+        _ASYNC_LOOP = loop
+        _ASYNC_LOOP_THREAD = thread
+        return loop
+
+
+def _run_async_coro(coro_fn, *args, **kwargs):
+    """Run an async helper on the shared background loop, preserving contextvars."""
     ctx = contextvars.copy_context()
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(ctx.run, asyncio.run, coro_fn(*args, **kwargs)).result()
+    loop = _get_async_loop()
+    done = concurrent.futures.Future()
+
+    def _schedule():
+        try:
+            coro = ctx.run(coro_fn, *args, **kwargs)
+            task = ctx.run(loop.create_task, coro)
+        except BaseException as exc:
+            done.set_exception(exc)
+            return
+
+        def _on_done(finished):
+            if finished.cancelled():
+                done.cancel()
+            elif (exc := finished.exception()) is not None:
+                done.set_exception(exc)
+            else:
+                done.set_result(finished.result())
+
+        task.add_done_callback(_on_done)
+
+    loop.call_soon_threadsafe(_schedule)
+    return done.result()
 
 
 def _drain_generator(result, push=None):
