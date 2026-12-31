@@ -416,6 +416,28 @@ and can watch the frames as they come by asking for progress (see
 [Watch a long run](ai_agents.md#watch-a-long-run)). For token-by-token chat,
 use [`chat=True`](chat.md).
 
+### Async callbacks
+
+An `async def` function works like any other, and one that `yield`s streams the
+same way:
+
+```python
+import httpx
+from fast_dash import fastdash
+
+client = httpx.AsyncClient()
+
+@fastdash
+async def page_title(url: str = "https://example.com") -> str:
+    response = await client.get(url)
+    title = response.text.split("<title>")[1].split("</title>")[0]
+    return title
+```
+
+All async callbacks share one event loop, so a client created once can be reused
+between runs. That also means slow work that doesn't `await` holds up everyone's
+async callbacks: use a plain `def` for it, or `await asyncio.to_thread(...)`.
+
 ## 8. Selecting other configurations
 
 Finally, customize your app by controlling various options like the theme of the app, social media branding links, subheaders, deployment mode and so on.

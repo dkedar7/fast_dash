@@ -331,7 +331,7 @@ class ChatAppMixin:
         run: the ``run_app`` frame it emits carries these outputs so the frame
         drain renders them instead of running the callback a second time.
         """
-        from .utils import _transform_inputs, _transform_outputs
+        from .utils import _drain_generator, _transform_inputs, _transform_outputs
         raw = [drive_inputs.get(n) for n in self._chat_input_names]
         inputs = _transform_inputs(raw, self.input_tags, self.inputs_with_ids)
         # Serialize against a user's manual Run (A4): one host-callback execution
@@ -341,7 +341,7 @@ class ChatAppMixin:
             lock = self._host_callback_lock = threading.Lock()
         with lock:
             self.state_counter += 1
-            result = self.callback_fn(*inputs)
+            result = _drain_generator(self.callback_fn(*inputs))
             result = list(result) if isinstance(result, tuple) else [result]
             from .utils import _check_return_arity
             _check_return_arity(result, len(self.outputs_with_ids),

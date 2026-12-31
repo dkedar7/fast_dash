@@ -592,6 +592,9 @@ def run_turn(callback_fn, query, *, history=None, settings=None, emit=None,
     gen = None
     try:
         result = callback_fn(query, **kwargs)
+        if inspect.isawaitable(result):
+            from .utils import _drain_generator
+            result = _drain_generator(result)
 
         if isinstance(result, str):
             _handle(result)                          # non-streaming str return

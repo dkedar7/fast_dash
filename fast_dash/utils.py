@@ -1,13 +1,17 @@
 """
 Utility functions
 """
+import asyncio
 import base64
+import concurrent.futures
+import contextvars
 import copy
 import datetime
 import functools
 import inspect
 import json
 import numbers
+import threading
 from io import BytesIO
 
 import dash
@@ -1845,17 +1849,102 @@ def _infer_variable_names(func, upper_case=False):
     return _names_from_return(s, upper_case=upper_case)
 
 
-def _drain_generator(result, push=None):
-    """Run a ``yield``-ing callback to completion and return its last value.
+async def _drain_async_result(result, push=None):
+    """Await a coroutine/awaitable and drain any async generator to completion."""
+    if inspect.isawaitable(result):
+        result = await result
+    if inspect.isasyncgen(result):
+        last = None
+        try:
+            async for last in result:
+                if push is not None:
+                    push(last)
+        finally:
+            await result.aclose()
+        return last
+    return result
 
-    A generator callback returns an un-run generator object, which used to go
-    straight to Dash (a 500: "generator is not JSON serializable", #212) or back
-    over MCP as a repr (#207). Drain it instead: every yielded value is handed
-    to ``push`` (the live stream on a ``stream=True`` UI Run) and the last one
-    is the Run's result, so the UI and an agent end on the same output.
+
+_ASYNC_LOOP_LOCK = threading.Lock()
+_ASYNC_LOOP = None
+_ASYNC_LOOP_THREAD = None
+_ASYNC_TASKS = set()
+
+
+def _get_async_loop():
+    """Return a long-lived daemon event loop shared by async callbacks.
+
+    Running every async callback on one loop keeps clients that bind to the
+    loop on first use (such as ``httpx.AsyncClient`` or LLM SDK clients) alive
+    across repeated Runs instead of failing with ``Event loop is closed``.
     """
-    import inspect
+    global _ASYNC_LOOP, _ASYNC_LOOP_THREAD
+    with _ASYNC_LOOP_LOCK:
+        # Ask the thread, not the loop: in a forked server worker the copied
+        # loop still says it is running, but its thread did not survive.
+        if _ASYNC_LOOP_THREAD is not None and _ASYNC_LOOP_THREAD.is_alive():
+            return _ASYNC_LOOP
+        loop = asyncio.new_event_loop()
 
+        def _loop_main():
+            asyncio.set_event_loop(loop)
+            loop.run_forever()
+
+        thread = threading.Thread(
+            target=_loop_main, name="fast-dash-async-loop", daemon=True
+        )
+        thread.start()
+        _ASYNC_LOOP = loop
+        _ASYNC_LOOP_THREAD = thread
+        return loop
+
+
+def _run_async_coro(coro_fn, *args, **kwargs):
+    """Run an async helper on the shared background loop, preserving contextvars."""
+    ctx = contextvars.copy_context()
+
+    if threading.current_thread() is _ASYNC_LOOP_THREAD:
+        # An async callback called sync code that runs another one. Waiting here
+        # for the loop we are blocking would never end, so use a loop of its own.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(
+                ctx.run, lambda: asyncio.run(coro_fn(*args, **kwargs))
+            ).result()
+
+    loop = _get_async_loop()
+    done = concurrent.futures.Future()
+
+    async def _run():
+        # Every outcome goes to the caller. SystemExit and KeyboardInterrupt
+        # would otherwise stop the shared loop and leave the caller waiting.
+        try:
+            result = await coro_fn(*args, **kwargs)
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the caller
+            done.set_exception(exc)
+        else:
+            done.set_result(result)
+
+    def _schedule():
+        task = ctx.run(loop.create_task, _run())
+        _ASYNC_TASKS.add(task)  # the loop itself only keeps a weak reference
+        task.add_done_callback(_ASYNC_TASKS.discard)
+
+    loop.call_soon_threadsafe(_schedule)
+    return done.result()
+
+
+def _drain_generator(result, push=None):
+    """Run an ``async def`` or ``yield``-ing callback to completion.
+
+    A coroutine or generator callback returns an un-run object, which used to
+    go straight to Dash (a 500: "not JSON serializable", #212 / #489) or back
+    over MCP as a repr (#207 / #489). Await coroutines and drain sync/async
+    generators instead: every yielded value is handed to ``push`` (the live
+    stream on a ``stream=True`` UI Run) and the last one is the Run's result,
+    so the UI and an agent end on the same output.
+    """
+    if inspect.isawaitable(result) or inspect.isasyncgen(result):
+        result = _run_async_coro(_drain_async_result, result, push)
     if not inspect.isgenerator(result):
         return result
     last = None
