@@ -269,7 +269,8 @@ def test_table_keeps_missing_cells_empty_and_shows_other_types():
     assert first["month"] == "2026-01" and first["bin"] == "(0.0, 2.0]"
     assert first["took"] == "0 days 00:01:30" and first["tags"] == "{'a'}"
     assert first["when"] == dt.date(2026, 1, 1) and first["n"] == 1.5
-    assert [second[c] for c in ("month", "bin", "took", "tags")] == [None] * 4
+    assert all(pd.isna(second[c]) for c in ("month", "bin", "took", "tags"))
+    assert json.loads(to_json_plotly(second))["took"] is None
 
 
 def test_table_with_dates_as_headers_is_json_safe():

@@ -1332,6 +1332,8 @@ def _is_json_safe(value):
     """True when Dash can send ``value`` to the page."""
     if value is None or isinstance(value, (str, bool, int, float)):
         return True
+    if value is pd.NaT or isinstance(value, datetime.timedelta):
+        return False           # without orjson a duration is sent as "P0DT0H1M30S"
     from plotly.io.json import to_json_plotly
     try:
         to_json_plotly([value])
