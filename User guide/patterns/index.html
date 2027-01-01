@@ -3,10 +3,12 @@
 <html lang="en" class="no-js">
   <head>
     
+  
+  
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width,initial-scale=1">
       
-        <meta name="description" content="Fast Dash is a Python module that makes the development of web applications fast and easy. It can build web interfaces for Machine Learning models or to showcase any proof of concept without the hassle of developing UI from scratch.">
+        <meta name="description" content="Which type hint gives which input or output, how to arrange results, and patterns for tabs, dependent dropdowns, multi-step apps and streaming.">
       
       
         <meta name="author" content="Kedar Dabhadkar">
@@ -23,11 +25,16 @@
       <link rel="icon" href="../../assets/favicon.ico">
       <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.1.18">
     
+
+    
+  
     
       
-        <title>2. Usage patterns - Fast Dash</title>
+        <title>Inputs, outputs and layouts - Fast Dash</title>
       
     
+  
+
     
       <link rel="stylesheet" href="../../assets/stylesheets/main.26e3688c.min.css">
       
@@ -99,6 +106,19 @@
     
     
     
+  
+  
+    
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Fast Dash">
+    <meta property="og:title" content="Inputs, outputs and layouts">
+    <meta property="og:description" content="Which type hint gives which input or output, how to arrange results, and patterns for tabs, dependent dropdowns, multi-step apps and streaming.">
+    <meta property="og:url" content="https://docs.fastdash.app/User%20guide/patterns/">
+    <meta property="og:image" content="https://dkedar.com/media/fast-dash/fast-dash-in-motion-poster.jpg">
+    <meta property="og:image:alt" content="Fast Dash: turn any Python function into a web app">
+    <meta name="twitter:card" content="summary_large_image">
+  
+
   </head>
   
   
@@ -148,7 +168,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              2. Usage patterns
+              Inputs, outputs and layouts
             
           </span>
         </div>
@@ -300,6 +320,21 @@
 
   
   
+  
+    <li class="md-nav__item">
+      <a href="../../python-function-to-web-app/" class="md-nav__link">
+        Python function to web app
+      </a>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
     
   
   
@@ -309,17 +344,17 @@
       
       
       
-      <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
+      <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
       
       
       
-        <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+        <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
           User guide
           <span class="md-nav__icon md-icon"></span>
         </label>
       
-      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
-        <label class="md-nav__title" for="__nav_4">
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
+        <label class="md-nav__title" for="__nav_5">
           <span class="md-nav__icon md-icon"></span>
           User guide
         </label>
@@ -392,6 +427,13 @@
   
     <nav class="md-nav" aria-label="1. Setting input components">
       <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-your-function-receives" class="md-nav__link">
+    What your function receives
+  </a>
+  
+</li>
         
           <li class="md-nav__item">
   <a href="#reading-an-uploaded-file" class="md-nav__link">
@@ -484,6 +526,19 @@
   <a href="#7-streaming-outputs" class="md-nav__link">
     7. Streaming outputs
   </a>
+  
+    <nav class="md-nav" aria-label="7. Streaming outputs">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#async-callbacks" class="md-nav__link">
+    Async callbacks
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -578,17 +633,17 @@
       
       
       
-      <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+      <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
       
       
       
-        <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+        <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
           Examples
           <span class="md-nav__icon md-icon"></span>
         </label>
       
-      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
-        <label class="md-nav__title" for="__nav_5">
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_6">
           <span class="md-nav__icon md-icon"></span>
           Examples
         </label>
@@ -800,6 +855,13 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#what-your-function-receives" class="md-nav__link">
+    What your function receives
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#reading-an-uploaded-file" class="md-nav__link">
     Reading an uploaded file
   </a>
@@ -890,6 +952,19 @@
   <a href="#7-streaming-outputs" class="md-nav__link">
     7. Streaming outputs
   </a>
+  
+    <nav class="md-nav" aria-label="7. Streaming outputs">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#async-callbacks" class="md-nav__link">
+    Async callbacks
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -1090,6 +1165,94 @@ you, the innovator, write as less UI development code as possible. </p>
 <p>A parameter with no default is required: clicking Run with it empty shows, for
 example, "Text is required." and doesn't call the function. Give it a default,
 or hint it <code>Optional[T]</code> to receive <code>None</code> instead.</p>
+<h3 id="what-your-function-receives">What your function receives</h3>
+<p>Your function gets ordinary Python values, whether a person clicks Run or an
+agent calls it:</p>
+<table>
+<thead>
+<tr>
+<th>Input</th>
+<th>Your function gets</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>str</code>, <code>PasswordInput</code>, a color</td>
+<td><code>str</code></td>
+<td><code>"hello"</code>, <code>"#1c7ed6"</code></td>
+</tr>
+<tr>
+<td><code>int</code>, <code>float</code>, a slider</td>
+<td>a number</td>
+<td><code>3</code>, <code>1.5</code></td>
+</tr>
+<tr>
+<td><code>bool</code></td>
+<td><code>bool</code></td>
+<td><code>True</code></td>
+</tr>
+<tr>
+<td>A dropdown (<code>Literal</code>, or a list of options)</td>
+<td>the chosen option</td>
+<td><code>"USA"</code>, or <code>2</code> for <code>Literal[1, 2]</code></td>
+</tr>
+<tr>
+<td>An <code>Enum</code></td>
+<td>the member</td>
+<td><code>Color.RED</code></td>
+</tr>
+<tr>
+<td><code>list</code>, a multi-select</td>
+<td>a <code>list</code> of the chosen options</td>
+<td><code>["USA", "Canada"]</code>, or <code>[1, 3]</code> for <code>list = [1, 2, 3]</code></td>
+</tr>
+<tr>
+<td><code>datetime.date</code>, <code>DateInput</code></td>
+<td><code>datetime.date</code></td>
+<td><code>datetime.date(2026, 12, 10)</code></td>
+</tr>
+<tr>
+<td><code>datetime.datetime</code>, <code>DateTimeInput</code></td>
+<td><code>datetime.datetime</code></td>
+<td><code>datetime.datetime(2026, 12, 10, 14, 30)</code></td>
+</tr>
+<tr>
+<td><code>DateRange</code></td>
+<td>a <code>list</code> of two ISO date strings, start and end</td>
+<td><code>["2026-12-10", "2026-12-13"]</code></td>
+</tr>
+<tr>
+<td><code>PIL.Image.Image</code>, <code>UploadImage</code></td>
+<td>a PIL image</td>
+<td></td>
+</tr>
+<tr>
+<td><code>pd.DataFrame</code></td>
+<td>the parsed CSV</td>
+<td></td>
+</tr>
+<tr>
+<td><code>Upload</code></td>
+<td>a <code>data:&lt;mime&gt;;base64,...</code> string</td>
+<td>see below</td>
+</tr>
+</tbody>
+</table>
+<p>A number field that someone empties passes <code>None</code> if its hint is <code>Optional</code>, and
+the parameter's default otherwise. With no default, the page says the input is
+required and your function doesn't run.</p>
+<p>To work with a <code>DateRange</code> as dates, convert both ends:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">datetime</span><span class="w"> </span><span class="kn">import</span> <span class="n">date</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">fast_dash</span><span class="w"> </span><span class="kn">import</span> <span class="n">FastDash</span><span class="p">,</span> <span class="n">DateRange</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">nights</span><span class="p">(</span><span class="n">stay</span><span class="p">:</span> <span class="n">DateRange</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
+    <span class="n">start</span><span class="p">,</span> <span class="n">end</span> <span class="o">=</span> <span class="p">(</span><span class="n">date</span><span class="o">.</span><span class="n">fromisoformat</span><span class="p">(</span><span class="n">day</span><span class="p">)</span> <span class="k">for</span> <span class="n">day</span> <span class="ow">in</span> <span class="n">stay</span><span class="p">)</span>
+    <span class="n">total</span> <span class="o">=</span> <span class="p">(</span><span class="n">end</span> <span class="o">-</span> <span class="n">start</span><span class="p">)</span><span class="o">.</span><span class="n">days</span>
+    <span class="k">return</span> <span class="n">total</span>
+
+<span class="n">FastDash</span><span class="p">(</span><span class="n">callback_fn</span><span class="o">=</span><span class="n">nights</span><span class="p">)</span><span class="o">.</span><span class="n">run</span><span class="p">()</span>
+</code></pre></div>
 <h3 id="reading-an-uploaded-file">Reading an uploaded file</h3>
 <p>An <code>Upload</code> input passes your function the file's contents as a string of the
 form <code>data:&lt;mime type&gt;;base64,&lt;data&gt;</code>, not a path. <code>pd.read_csv(doc)</code> fails on
@@ -1453,6 +1616,23 @@ the last value. An AI agent calling <code>invoke()</code> over MCP gets the last
 and can watch the frames as they come by asking for progress (see
 <a href="../ai_agents/#watch-a-long-run">Watch a long run</a>). For token-by-token chat,
 use <a href="../chat/"><code>chat=True</code></a>.</p>
+<h3 id="async-callbacks">Async callbacks</h3>
+<p>An <code>async def</code> function works like any other, and one that <code>yield</code>s streams the
+same way:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">httpx</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">fast_dash</span><span class="w"> </span><span class="kn">import</span> <span class="n">fastdash</span>
+
+<span class="n">client</span> <span class="o">=</span> <span class="n">httpx</span><span class="o">.</span><span class="n">AsyncClient</span><span class="p">()</span>
+
+<span class="nd">@fastdash</span>
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">page_title</span><span class="p">(</span><span class="n">url</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">&quot;https://example.com&quot;</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+    <span class="n">response</span> <span class="o">=</span> <span class="k">await</span> <span class="n">client</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">url</span><span class="p">)</span>
+    <span class="n">title</span> <span class="o">=</span> <span class="n">response</span><span class="o">.</span><span class="n">text</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">&quot;&lt;title&gt;&quot;</span><span class="p">)[</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">&quot;&lt;/title&gt;&quot;</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="k">return</span> <span class="n">title</span>
+</code></pre></div>
+<p>All async callbacks share one event loop, so a client created once can be reused
+between runs. That also means slow work that doesn't <code>await</code> holds up everyone's
+async callbacks: use a plain <code>def</code> for it, or <code>await asyncio.to_thread(...)</code>.</p>
 <h2 id="8-selecting-other-configurations">8. Selecting other configurations</h2>
 <p>Finally, customize your app by controlling various options like the theme of the app, social media branding links, subheaders, deployment mode and so on.</p>
 <p>In the <a href="../components/">next section</a>, we'll see what Fast Components are, what separates them from other Dash components, and how we can easily modify Dash components to make them compatible with Fast Dash.</p>

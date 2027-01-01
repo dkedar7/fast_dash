@@ -3,10 +3,12 @@
 <html lang="en" class="no-js">
   <head>
     
+  
+  
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width,initial-scale=1">
       
-        <meta name="description" content="Fast Dash is a Python module that makes the development of web applications fast and easy. It can build web interfaces for Machine Learning models or to showcase any proof of concept without the hassle of developing UI from scratch.">
+        <meta name="description" content="Put a Fast Dash app online with Docker and Google Cloud Run, serve streaming and chat apps, and find out why a page comes up blank.">
       
       
         <meta name="author" content="Kedar Dabhadkar">
@@ -23,11 +25,16 @@
       <link rel="icon" href="../../assets/favicon.ico">
       <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.1.18">
     
+
+    
+  
     
       
-        <title>6. Deployment - Fast Dash</title>
+        <title>Deploy a Fast Dash app - Fast Dash</title>
       
     
+  
+
     
       <link rel="stylesheet" href="../../assets/stylesheets/main.26e3688c.min.css">
       
@@ -99,6 +106,19 @@
     
     
     
+  
+  
+    
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Fast Dash">
+    <meta property="og:title" content="Deploy a Fast Dash app">
+    <meta property="og:description" content="Put a Fast Dash app online with Docker and Google Cloud Run, serve streaming and chat apps, and find out why a page comes up blank.">
+    <meta property="og:url" content="https://docs.fastdash.app/User%20guide/deployment/">
+    <meta property="og:image" content="https://dkedar.com/media/fast-dash/fast-dash-in-motion-poster.jpg">
+    <meta property="og:image:alt" content="Fast Dash: turn any Python function into a web app">
+    <meta name="twitter:card" content="summary_large_image">
+  
+
   </head>
   
   
@@ -148,7 +168,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              6. Deployment
+              Deploy a Fast Dash app
             
           </span>
         </div>
@@ -300,6 +320,21 @@
 
   
   
+  
+    <li class="md-nav__item">
+      <a href="../../python-function-to-web-app/" class="md-nav__link">
+        Python function to web app
+      </a>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
     
   
   
@@ -309,17 +344,17 @@
       
       
       
-      <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
+      <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
       
       
       
-        <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+        <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
           User guide
           <span class="md-nav__icon md-icon"></span>
         </label>
       
-      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
-        <label class="md-nav__title" for="__nav_4">
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
+        <label class="md-nav__title" for="__nav_5">
           <span class="md-nav__icon md-icon"></span>
           User guide
         </label>
@@ -504,6 +539,13 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#networks-without-internet-access" class="md-nav__link">
+    Networks without internet access
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#streaming-and-chat-apps" class="md-nav__link">
     Streaming and chat apps
   </a>
@@ -545,17 +587,17 @@
       
       
       
-      <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+      <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
       
       
       
-        <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+        <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
           Examples
           <span class="md-nav__icon md-icon"></span>
         </label>
       
-      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
-        <label class="md-nav__title" for="__nav_5">
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_6">
           <span class="md-nav__icon md-icon"></span>
           Examples
         </label>
@@ -821,6 +863,13 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#networks-without-internet-access" class="md-nav__link">
+    Networks without internet access
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#streaming-and-chat-apps" class="md-nav__link">
     Streaming and chat apps
   </a>
@@ -891,6 +940,9 @@ runs in:</p>
 <p>It prints the installed <code>fast-dash</code>, <code>dash</code> and component-library versions,
 the React version Dash serves, and the fix for any clash it knows about. It
 exits with status 1 when it finds one, so you can run it in a container build.</p>
+<p>For a <code>stream=True</code> app, <code>fastdash doctor --stream http://127.0.0.1:8080/</code>
+checks that updates reach a client while the callback runs; see
+<a href="#streaming-and-chat-apps">Streaming and chat apps</a>.</p>
 <p>For an app built with <code>mcp_server=True</code>, <code>fastdash doctor --mcp
 http://127.0.0.1:8080/mcp</code> checks the running app's agent surface the way an
 MCP client sees it, and exits with status 1 if an agent couldn't drive it.
@@ -945,6 +997,42 @@ release that lacks most of the features in these docs.</p>
 </code></pre></div>
 <p>You will be asked to choose a few different settings for your deployment. Read Google Cloud Run's documentation here to understand what each of them mean.</p>
 <p>That's it! Google Cloud will build your app inside a Docker container and display the URL once it's ready. The entire operation can take upto five minutes for simple applications. The build time highly depends on the complexity of your app and the number of dependencies.</p>
+<h2 id="networks-without-internet-access">Networks without internet access</h2>
+<p>The browser loading a Fast Dash app fetches some of the app's look from
+public hosts. The app's own server needs none of them, so a firewalled,
+intranet or air-gapped deployment still starts and answers HTTP 200, but the
+page looks broken and nothing logs a warning:</p>
+<table>
+<thead>
+<tr>
+<th>Host</th>
+<th>What it serves</th>
+<th>Without it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>cdn.jsdelivr.net</code></td>
+<td>The theme's CSS (Bootswatch; <code>theme=</code>, default <code>JOURNAL</code>)</td>
+<td>The page is unstyled, and side-by-side outputs stack in one column</td>
+</tr>
+<tr>
+<td><code>api.iconify.design</code>, with <code>api.simplesvg.com</code> and <code>api.unisvg.com</code> as fallbacks</td>
+<td>Icons: theme toggle, inputs and sidebar toggles, footer links, chat send and stop</td>
+<td>Icons are blank</td>
+</tr>
+<tr>
+<td><code>fonts.googleapis.com</code>, <code>fonts.gstatic.com</code></td>
+<td>The Inter font</td>
+<td>The system font is used instead; nothing breaks</td>
+</tr>
+</tbody>
+</table>
+<p>Fast Dash has no self-hosted mode yet (<a href="https://github.com/dkedar7/fast_dash/issues/455">#455</a>).
+Until it does, make sure browsers that open the app can reach those hosts,
+for example by allowing them through the proxy. The requests come from the
+user's browser, not from the server, so it's the users' network that needs
+access, wherever the app runs.</p>
 <h2 id="streaming-and-chat-apps">Streaming and chat apps</h2>
 <p>Apps built with <code>stream=True</code> or <code>chat=</code> push each update to the browser
 while the callback runs. On the default Flask backend that push goes over
@@ -960,10 +1048,34 @@ with uvicorn. It streams over a native WebSocket, with no socket.io involved:</p
 </code></pre></div>
 <div class="highlight"><pre><span></span><code>CMD exec uvicorn app:server --host 0.0.0.0 --port $PORT
 </code></pre></div>
-<p>To stay on Flask, run gunicorn with a single eventlet or gevent worker, as
-the <a href="https://flask-socketio.readthedocs.io/en/latest/deployment.html">Flask-SocketIO deployment guide</a>
-describes. <code>app.run()</code> uses a socket.io-aware server, which is why streaming
+<p>To stay on Flask, run gunicorn with a single gevent worker:</p>
+<div class="highlight"><pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span>gunicorn<span class="w"> </span>gevent
+gunicorn<span class="w"> </span>-k<span class="w"> </span>gevent<span class="w"> </span>--workers<span class="w"> </span><span class="m">1</span><span class="w"> </span>app:server
+</code></pre></div>
+<p>Keep <code>eventlet</code> out of that environment: socket.io picks it over gevent, and
+the Run then hangs. (gunicorn 27 has no eventlet worker any more.)
+<code>gunicorn --threads 8 --workers 1 app:server</code> also streams, as long as neither
+gevent nor eventlet is installed. <code>app.run()</code> uses a socket.io-aware server, which is why streaming
 works locally either way.</p>
+<p>To check that a running app really streams, point <code>fastdash doctor --stream</code>
+at it. It connects the way the page does (socket.io on Flask, the WebSocket on
+the FastAPI backend), presses Run once with the inputs' current values, and
+counts the updates that arrive while the Run is still in flight:</p>
+<div class="highlight"><pre><span></span><code><span class="gp">$ </span>fastdash<span class="w"> </span>doctor<span class="w"> </span>--stream<span class="w"> </span>http://127.0.0.1:8080/
+<span class="go">Connecting to http://127.0.0.1:8080/ ...</span>
+<span class="go">  transport        OK   socket.io (Flask backend), socket L-Tbua8nQS-tYtsyAAAF</span>
+<span class="go">  run              OK   Run returned HTTP 200 after 1.23s</span>
+<span class="go">  streaming        OK   3 updates arrived while the Run was in flight, 0.027s to 0.83s (tick 1</span>
+<span class="go"> / tick 1</span>
+<span class="go">tick 2</span>
+<span class="go"> / ...)</span>
+<span class="go">Streaming wire healthy.</span>
+</code></pre></div>
+<p>It exits with status 1 and names the likely fix when only the final output
+arrives, or when the Run never returns while the socket is open, as under a
+single sync worker. <code>--json</code> prints every update with its timing. It runs your
+function once, so point it at an app where that's safe. Chat apps (<code>chat=</code>)
+aren't covered yet.</p>
 <h2 id="deploying-an-app-with-mcp_servertrue">Deploying an app with <code>mcp_server=True</code></h2>
 <p>Nothing extra is needed: <code>/mcp</code> is mounted when the app object is built, so <code>server = app.server</code> carries it and <code>gunicorn app:server</code> serves it alongside the UI. For <code>backend="fastapi"</code>, <code>app.server</code> is an ASGI app, so serve it with <code>uvicorn app:server --host 0.0.0.0 --port $PORT</code> instead (and add <code>uvicorn</code> to <code>requirements.txt</code>).</p>
 <div class="admonition warning">
