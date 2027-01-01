@@ -1474,6 +1474,32 @@ def _unknown_hint_message(hint, name):
             "file, annotate it as Upload; for a CSV, as pd.DataFrame.")
 
 
+def _assumed_text_component(default_value):
+    """The text box an unsupported hint falls back to, carrying its default.
+
+    "Assuming text" used to drop the declared default on the floor: the shared
+    ``Text`` component has no value, so ``t: datetime.time = datetime.time(9, 30)``
+    warned about the hint and then handed the callback ``None`` (#468). The
+    value the box shows is the default as text, which is what the field is
+    assumed to be.
+    """
+    if default_value is None or isinstance(default_value, type):
+        return Text
+    # Same widget as ``Text`` above, so the fallback keeps its shape; only the
+    # declared default is added.
+    return Fastify(
+        component=dmc.Textarea(
+            placeholder="",
+            autosize=True,
+            minRows=4,
+            value=str(default_value),
+        ),
+        component_property="value",
+        placeholder="",
+        tag="Text",
+    )
+
+
 def _get_component_from_input(hint, default_value=None, name=None):
     """
     Get FastComponent to represent the given input.
@@ -1613,7 +1639,7 @@ def _get_component_from_input(hint, default_value=None, name=None):
 
         else:
             warnings.warn("Unknown or unsupported default value type. Assuming text.")
-            component = Text
+            component = _assumed_text_component(default_value)
 
     elif _hint_type == "Numeric":
         if _default_value_type == "Text":
@@ -1920,11 +1946,11 @@ def _get_component_from_input(hint, default_value=None, name=None):
 
             else:
                 warnings.warn(_unknown_hint_message(hint, name))
-                component = Text
+                component = _assumed_text_component(default_value)
 
         else:
             warnings.warn(_unknown_hint_message(hint, name))
-            component = Text
+            component = _assumed_text_component(default_value)
 
     return component
 
