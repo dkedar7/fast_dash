@@ -48,7 +48,10 @@ from fast_dash.Components import (
     Upload,
     UploadImage,
 )
-from fast_dash.utils import Fastify, _drain_generator, _warn_on_react_mismatch
+from fast_dash.utils import (
+    Fastify, _call_callback_with_kwargs, _drain_generator, _keep_open_figures,
+    _warn_on_react_mismatch,
+)
 
 
 __all__ = [
@@ -357,6 +360,7 @@ class DynamicDash:
                 "supply a callable that maps parent value to a list of specs."
             )
 
+        _keep_open_figures()
         self.callback_fn = callback_fn
         self.initial_specs = list(initial_specs or [])
         # `placeholder` is sugar for the common "empty form with a hint"
@@ -750,7 +754,8 @@ class DynamicDash:
                     }
 
                 try:
-                    result = _drain_generator(self.callback_fn(**filtered))
+                    result = _drain_generator(
+                        _call_callback_with_kwargs(self.callback_fn, filtered))
                 except TypeError as e:
                     missing = self._callback_param_names - set(filtered.keys())
                     msg = (

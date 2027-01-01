@@ -41,10 +41,15 @@ def test_the_table_columns_match_its_records():
     assert list(table.data[0]) == ids
 
 
-def test_unique_columns_are_left_alone():
-    # Including column names that are not strings: the fix must not stringify
-    # a table that had nothing wrong with it.
+def test_unique_columns_keep_their_names():
+    # Only repeats are renamed. Number names reach the page as text (#512).
     df = pd.DataFrame({2024: [1], 2025: [2]})
 
-    assert list(_with_index(df).columns) == [2024, 2025]
-    assert list(_df_records(df)[0]) == [2024, 2025]
+    assert list(_with_index(df).columns) == ["2024", "2025"]
+    assert list(df.columns) == [2024, 2025]
+    assert _df_records(df) == [{"2024": 1, "2025": 2}]
+
+
+def test_headers_that_only_match_as_text_are_kept():
+    df = pd.DataFrame([[1, 2]], columns=[1, "1"])
+    assert _df_records(df) == [{"1": 1, "1.1": 2}]

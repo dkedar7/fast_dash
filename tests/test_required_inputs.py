@@ -202,7 +202,7 @@ def _post_live(app, changed_id, values):
     payload = {
         "output": key,
         "outputs": [{"id": o.component_id, "property": o.component_property} for o in outs],
-        "inputs": [{"id": i["id"], "property": i["property"], "value": values.get(i["id"])}
+        "inputs": [{"id": i["id"], "property": i["property"], "value": values.get(i["id"], None if i["id"] == changed_id else 0)}
                    for i in cb["inputs"]],
         "state": [{"id": s["id"], "property": s["property"], "value": values.get(s["id"])}
                   for s in cb.get("state", [])],
@@ -223,3 +223,23 @@ def test_update_live_does_not_show_the_last_result_to_a_new_visitor():
     assert "alice@example.com" in first
     second = _post_live(app, "email", {"email": None})
     assert "alice@example.com" not in second
+
+
+@pytest.mark.parametrize("tabbed", [False, True])
+def test_shared_state_never_reaches_a_new_visitor(tabbed):
+    def lookup(email: str) -> str:
+        return f"Private record for {email}"
+
+    def other(x: str = "a") -> str:
+        return x
+
+    app = FastDash([lookup, other], update_live=True) if tabbed else FastDash(
+        callback_fn=lookup, update_live=True)
+    store = app.func_data[0] if tabbed else app.__dict__
+    shared = {k: store[k] for k in ("output_state", "output_state_default")}
+    field = "func0_email" if tabbed else "email"
+    assert "alice@example.com" in _post_live(app, field, {field: "alice@example.com"})
+    assert "alice@example.com" not in _post_live(app, field, {field: None})
+    assert store["output_state_default"] == shared["output_state_default"]
+    # What a run stores is a copy: changing it can't reach the defaults.
+    assert store["output_state"] is not store["output_state_default"]

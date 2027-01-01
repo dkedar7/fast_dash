@@ -938,7 +938,7 @@ def _coerce_for_callback(fd, kwargs):
     """
     from fast_dash.utils import (
         _b64_to_pil, _coerce_date, _coerce_dict, _coerce_enum, _coerce_literal,
-        _reveal_secret,
+        _restore_assumed_default, _reveal_secret,
     )
 
     for comp in list(getattr(fd, "inputs_with_ids", None) or []):
@@ -949,7 +949,8 @@ def _coerce_for_callback(fd, kwargs):
             continue
         # A concealed PasswordInput default travels as the mask; hand the
         # callback the real value, exactly as a UI Run does (#224).
-        value = kwargs[key] = _reveal_secret(kwargs[key], comp)
+        value = kwargs[key] = _restore_assumed_default(
+            _reveal_secret(kwargs[key], comp), comp)
         if value is None:
             continue
         tag = getattr(comp, "tag", None)
@@ -2791,6 +2792,8 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         out_full, redacted = _scrub_outputs(
             {k: _output_for_mcp(v) for k, v in raw.items()}, secrets)
         _attach_images(raw, out_full)
+        from fast_dash.utils import _release_figures
+        _release_figures(result_list)                     # #468
 
         entry_summary = {
             "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),

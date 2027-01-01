@@ -12,6 +12,7 @@ import inspect
 import json
 import numbers
 import threading
+import weakref
 from io import BytesIO
 from pathlib import PurePath
 
@@ -190,8 +191,10 @@ def Chatify(query_response_dict, component_id, counter, partial_update=False, st
             )
 
         elif isinstance(artifact, mpl.figure.Figure):
+            image = _mpl_to_b64(artifact)
+            _release_figures(artifact)
             component = html.Img(
-                src=_mpl_to_b64(artifact),
+                src=image,
                 style={
                     "object-fit": "contain",
                     "max-height": "90%",
@@ -414,19 +417,43 @@ def _mpl_to_b64(fig):
         str: Base64 string of the input image
     """
     buffered = BytesIO()
-    try:
-        fig.savefig(buffered, format="PNG")
-    finally:
-        # The app holds the pixels now, so drop the figure. pyplot keeps the
-        # figure a callback drew on as its current one, and the next run's
-        # `plt.plot(...)` then draws on top of it: two runs showed both lines
-        # (#468). Closing it makes each run start from an empty figure.
-        if plt.fignum_exists(getattr(fig, "number", None)):
-            plt.close(fig)
+    fig.savefig(buffered, format="PNG")
     img_str = base64.b64encode(buffered.getvalue()).decode("utf-8")
     img_str = f"data:image/png;base64,{img_str}"
 
     return img_str
+
+
+_author_figures = weakref.WeakSet()
+
+
+def _keep_open_figures():
+    """Note the pyplot figures that exist before the app, which it never closes.
+
+    A script may create one figure up front and clear and redraw it on every
+    run; closing that one would leave the app showing the first run's plot.
+    """
+    try:
+        from matplotlib._pylab_helpers import Gcf
+        for manager in Gcf.get_all_fig_managers():
+            _author_figures.add(manager.canvas.figure)
+    except Exception:  # noqa: BLE001 - never stop an app from starting
+        pass
+
+
+def _release_figures(values):
+    """Close the matplotlib figures a finished run returned (#468).
+
+    pyplot keeps the figure a callback drew on as its current one, so the next
+    run's ``plt.plot(...)`` drew on top of it, for every visitor. This is done
+    once the run is over, not when a figure is drawn: a generator may keep
+    plotting on the figure it has just yielded. A closed figure can still be
+    drawn again, and one pyplot doesn't own is left alone.
+    """
+    for value in values if isinstance(values, (list, tuple)) else [values]:
+        if (isinstance(value, mpl.figure.Figure) and value not in _author_figures
+                and plt.fignum_exists(getattr(value, "number", None))):
+            plt.close(value)
 
 
 # Input component utils
@@ -442,30 +469,27 @@ def _get_input_names_from_callback_fn(callback_fn):
 
 
 def _call_callback_with_values(callback_fn, values):
-    """Invoke ``callback_fn`` honoring positional-only and keyword-only parameters."""
+    """Call ``callback_fn`` with one value per input, in the form's order (#515).
+
+    Keyword-only parameters go by name. Everything else goes by position, as it
+    always has, so ``*args`` takes any number of inputs and a decorator whose
+    wrapper only accepts ``*args`` keeps working.
+    """
+    values = list(values)
     try:
-        parameters = list(inspect.signature(callback_fn).parameters.values())
+        params = list(inspect.signature(callback_fn).parameters.values())
     except (TypeError, ValueError):
         return callback_fn(*values)
 
-    has_var_positional = any(
-        param.kind == inspect.Parameter.VAR_POSITIONAL for param in parameters
-    )
-    args = []
-    kwargs = {}
-    for param, value in zip(parameters, values):
-        if param.kind == inspect.Parameter.KEYWORD_ONLY:
-            kwargs[param.name] = value
-        elif param.kind == inspect.Parameter.POSITIONAL_ONLY:
-            args.append(value)
-        elif param.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD:
-            if has_var_positional:
-                args.append(value)
-            else:
-                kwargs[param.name] = value
-        elif param.kind == inspect.Parameter.VAR_POSITIONAL:
-            args.append(value)
-    return callback_fn(*args, **kwargs)
+    named = [p.name for p in params if p.kind == inspect.Parameter.KEYWORD_ONLY]
+    if not named:
+        return callback_fn(*values)
+    if any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params):
+        split = len(values) - len(named)          # *args takes what's in between
+    else:
+        split = sum(p.kind in (inspect.Parameter.POSITIONAL_ONLY,
+                               inspect.Parameter.POSITIONAL_OR_KEYWORD) for p in params)
+    return callback_fn(*values[:split], **dict(zip(named, values[split:])))
 
 
 def _call_callback_with_kwargs(callback_fn, kwargs):
@@ -1292,43 +1316,66 @@ def _make_download_children(download_dict, component_id):
     ], className="fd-download")
 
 
-def _display_safe(df):
-    """``df`` with text column labels and JSON-safe cells, for a table (#512).
-
-    Two-level headers (``agg(["mean", "max"])``) flatten to one label, and
-    ``Period``, ``Interval``, ``Path`` and other non-JSON values show as text,
-    so the browser gets a table instead of a 500.
-    """
-    try:
-        out = df
-        if isinstance(out.columns, pd.MultiIndex):
-            out = out.copy()
-            out.columns = [" ".join(str(p) for p in c if str(p)) for c in out.columns]
-        elif any(not isinstance(c, str) for c in out.columns):
-            out = out.copy()
-            out.columns = [str(c) for c in out.columns]
-        for col in out.columns:
-            ser = out[col]
-            if isinstance(ser, pd.DataFrame):       # duplicate labels: leave as is
-                continue
-            if isinstance(ser.dtype, pd.CategoricalDtype):    # e.g. pd.cut bins
-                ser = ser.astype(object)
-            if isinstance(ser.dtype, (pd.PeriodDtype, pd.IntervalDtype)):
-                ser = ser.astype(str)
-            elif ser.dtype == object and ser.map(
-                lambda v: isinstance(v, (pd.Period, pd.Interval, PurePath))
-            ).any():
-                ser = ser.map(
-                    lambda v: str(v) if isinstance(v, (pd.Period, pd.Interval, PurePath)) else v
-                )
-            else:
-                continue
-            if out is df:
-                out = out.copy()
-            out[col] = ser
-        return out
-    except Exception:  # noqa: BLE001 - never lose the table over its labels
+def _text_columns(df):
+    """``df`` with text column names; two-level headers become one (#512)."""
+    if all(isinstance(c, str) for c in df.columns):
         return df
+    out = df.copy()
+    out.columns = [
+        " ".join(str(p) for p in c if str(p)) if isinstance(c, tuple) else str(c)
+        for c in df.columns
+    ]
+    return out
+
+
+def _is_json_safe(value):
+    """True when Dash can send ``value`` to the page."""
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return True
+    from plotly.io.json import to_json_plotly
+    try:
+        to_json_plotly([value])
+        return True
+    except Exception:  # noqa: BLE001 - whatever it raises, it can't be sent
+        return False
+
+
+def _display_safe(df):
+    """``df`` with every cell Dash can't send as JSON shown as text (#512).
+
+    ``Period``, ``Interval``, ``Timedelta`` or ``Path`` values made Dash answer
+    with a 500 after the run was over, so the page kept its loading overlay and
+    showed no error. Missing values stay empty.
+    """
+    def cell(value):
+        if _is_json_safe(value):
+            return value
+        try:
+            if pd.isna(value) is True:
+                return None
+        except (TypeError, ValueError):
+            pass
+        return str(value)
+
+    out = df
+    for col in df.columns:
+        ser = df[col]
+        kind = ser.dtype
+        if isinstance(kind, pd.CategoricalDtype):          # e.g. pd.cut bins
+            kind = kind.categories.dtype
+        if (pd.api.types.is_bool_dtype(kind) or pd.api.types.is_datetime64_any_dtype(kind)
+                or isinstance(kind, pd.StringDtype)
+                or (pd.api.types.is_numeric_dtype(kind)
+                    and not pd.api.types.is_complex_dtype(kind))):
+            continue
+        values = list(ser)
+        shown = [cell(v) for v in values]
+        if all(a is b for a, b in zip(values, shown)):
+            continue
+        if out is df:
+            out = df.copy()
+        out[col] = pd.Series(shown, index=df.index, dtype=object)
+    return out
 
 
 def _unique_columns(df):
@@ -1376,7 +1423,7 @@ def _with_index(df):
         # column IDs used by the table even when the Series name is numeric.
         df = df.to_frame(name="value" if df.name is None else str(df.name))
     try:
-        df = _unique_columns(df)
+        df = _unique_columns(_text_columns(df))
         idx = df.index
         if idx.nlevels == 1 and idx.name is None and (
             isinstance(idx, pd.RangeIndex) or pd.api.types.is_integer_dtype(idx.dtype)
@@ -1522,13 +1569,15 @@ def _get_transform_function(output, tag, component_id, counter, partial_update=F
 
 
 def _transform_outputs(output_states, tags, outputs_with_ids, counter):
-    "Transform outputs to fit in the desired components"
+    "Transform a finished run's outputs to fit in the desired components"
 
-    return [
+    transformed = [
         _get_transform_function(o, tag, ot.id, counter, False, ot.stream,
                                 getattr(ot, "component_property", None))(o)
         for (o, tag, ot) in zip(output_states, tags, outputs_with_ids)
     ]
+    _release_figures(list(output_states))
+    return transformed
 
 
 def _check_return_arity(values, n_outputs, name="callback"):
@@ -1624,6 +1673,41 @@ def _coerce_literal(value, component):
     return value                      # unknown option: hand it back untouched
 
 
+def _emptied_number(value, component):
+    """What an emptied number field means: Mantine reports it as ``""`` (#513).
+
+    None for an ``Optional`` input, else the parameter's default, else None,
+    which the required-input check then names.
+    """
+    if value != "" or not isinstance(value, str):
+        return value
+    if getattr(component, "_type", None) != "NumberInput":
+        return value
+    if getattr(component, "nullable_", False):
+        return None
+    default = getattr(component, "value", None)
+    return None if default == "" else default
+
+
+def _restore_assumed_default(value, component):
+    """The declared default itself while its text box is untouched (#468).
+
+    A hint with no widget (``datetime.time``, ``Decimal``, ``tuple``) shows its
+    default as text. Left alone, the callback gets the object it declared.
+    """
+    default = getattr(component, "assumed_default", None)
+    if default is not None and isinstance(value, str) and value == str(default):
+        return default
+    return value
+
+
+def _sequence_for_widget(value, component):
+    """A multi-select's values as the text its options carry (#514)."""
+    if getattr(component, "sequence_options", None) and isinstance(value, (list, tuple)):
+        return [v if isinstance(v, str) else str(v) for v in value]
+    return value
+
+
 def _coerce_sequence(value, component):
     """Map a multi-select's option strings back to the list's own values (#514).
 
@@ -1689,14 +1773,10 @@ def _transform_inputs(inputs, tags, components=None):
     for i, (inp, tag) in enumerate(zip(inputs, tags)):
         comp = comps[i] if i < len(comps) else None
         inp = _reveal_secret(inp, comp)
+        inp = _emptied_number(inp, comp)
+        inp = _restore_assumed_default(inp, comp)
         if inp is None:
             transformed_inputs.append(inp)
-
-        elif tag == "Numeric" and isinstance(inp, str) and inp == "":
-            # Mantine's NumberInput reports "" once it has been emptied (#513).
-            # Fall back to the field's starting value: the parameter's default,
-            # or None when it has none (so Optional[int] = None gets None).
-            transformed_inputs.append(getattr(comp, "value", None))
 
         elif tag == "Image":
             transformed_inputs.append(_b64_to_pil(inp))

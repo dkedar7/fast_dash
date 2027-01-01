@@ -75,13 +75,17 @@ agent calls it:
 | `bool` | `bool` | `True` |
 | A dropdown (`Literal`, or a list of options) | the chosen option | `"USA"`, or `2` for `Literal[1, 2]` |
 | An `Enum` | the member | `Color.RED` |
-| `list`, a multi-select | a `list` | `["USA", "Canada"]` |
+| `list`, a multi-select | a `list` of the chosen options | `["USA", "Canada"]`, or `[1, 3]` for `list = [1, 2, 3]` |
 | `datetime.date`, `DateInput` | `datetime.date` | `datetime.date(2026, 12, 10)` |
 | `datetime.datetime`, `DateTimeInput` | `datetime.datetime` | `datetime.datetime(2026, 12, 10, 14, 30)` |
 | `DateRange` | a `list` of two ISO date strings, start and end | `["2026-12-10", "2026-12-13"]` |
 | `PIL.Image.Image`, `UploadImage` | a PIL image | |
 | `pd.DataFrame` | the parsed CSV | |
 | `Upload` | a `data:<mime>;base64,...` string | see below |
+
+A number field that someone empties passes `None` if its hint is `Optional`, and
+the parameter's default otherwise. With no default, the page says the input is
+required and your function doesn't run.
 
 To work with a `DateRange` as dates, convert both ends:
 

@@ -27,6 +27,42 @@ def test_values_invocation_supports_var_positional():
         return a, rest
 
     assert _call_callback_with_values(with_varargs, [1, (2, 3)]) == (1, ((2, 3),))
+    assert _call_callback_with_values(with_varargs, [1, 2, 3]) == (1, (2, 3))
+
+
+def test_values_invocation_supports_var_positional_then_keyword_only():
+    def total(*parts, scale: int = 1) -> int:
+        return sum(parts) * scale
+
+    assert _call_callback_with_values(total, [1, 2, 3, 10]) == 60
+
+
+def test_values_invocation_works_through_a_decorator_that_takes_only_args():
+    import functools
+
+    def plain(fn):
+        @functools.wraps(fn)
+        def inner(*args):
+            return fn(*args)
+        return inner
+
+    @plain
+    def add(a: int, b: int = 2) -> int:
+        return a + b
+
+    assert _call_callback_with_values(add, [1, 5]) == 6
+
+
+def test_an_agent_can_run_a_positional_only_function():
+    from fast_dash import FastDash
+
+    def only(a: int = 1, /) -> str:
+        """Echo."""
+        return f"a={a}"
+
+    with FastDash(callback_fn=only, mcp_server=True).mcp_test_client() as client:
+        out = client.call("invoke", {"a": 4})
+    assert out["outputs"] == {"output_output_1": "a=4"}
 
 
 def test_kwargs_invocation_supports_positional_only_parameters():

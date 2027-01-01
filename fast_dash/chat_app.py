@@ -978,9 +978,11 @@ class ChatAppMixin:
             pass
         try:
             import matplotlib as mpl
-            from .utils import _mpl_to_b64
+            from .utils import _mpl_to_b64, _release_figures
             if isinstance(content, mpl.figure.Figure):
-                return html.Img(src=_mpl_to_b64(content), className="fd-chat-artifact",
+                image = _mpl_to_b64(content)
+                _release_figures(content)
+                return html.Img(src=image, className="fd-chat-artifact",
                                 style={"maxWidth": "100%"})
         except Exception:
             pass

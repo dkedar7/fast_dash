@@ -28,7 +28,12 @@ from .Components import (
 )
 
 from .utils import (
+    _call_callback_with_kwargs,
     _call_callback_with_values,
+    _coerce_sequence,
+    _emptied_number,
+    _keep_open_figures,
+    _sequence_for_widget,
     _plain_callable,
     _register_upload_labels,
     _warn_on_react_mismatch,
@@ -876,6 +881,7 @@ class FastDash(ChatAppMixin):
 
         # Define other attributes
         self.callback_fn = callback_fn
+        _keep_open_figures()
         self.mosaic = mosaic
         self.output_labels = output_labels
         self.update_live = update_live
@@ -1029,7 +1035,7 @@ class FastDash(ChatAppMixin):
             output_.placeholder if hasattr(output_, "placeholder") else None
             for output_ in self.outputs_with_ids
         ]
-        self.output_state = self.output_state_default
+        self.output_state = list(self.output_state_default)
 
         self.output_state_blank = [None for output_ in self.outputs_with_ids]
         self.latest_output_state = self.output_state_blank
@@ -1504,7 +1510,7 @@ class FastDash(ChatAppMixin):
                     names=[pname for pname, _pobj in sd["user_params"]])   # #463
                 for (pname, _pobj), val in zip(sd["user_params"], user_input_vals):
                     kwargs[pname] = val
-                result = _drain_generator(fn(**kwargs))
+                result = _drain_generator(_call_callback_with_kwargs(fn, kwargs))
                 _check_return_arity(
                     list(result) if isinstance(result, tuple) else [result],
                     len(sd["outputs_with_ids"]), getattr(fn, "__name__", "callback"))
@@ -1733,7 +1739,10 @@ class FastDash(ChatAppMixin):
             everything = not changed - {""}      # the page just loaded
             for c, v in zip(self.inputs_with_ids, values):
                 if everything or c.id in changed or c.id not in state.inputs:
-                    state.inputs[c.id] = _jsonify_for_mcp(v)
+                    # As a Run reads them: an emptied number field's default
+                    # (#513), a multi-select's own values (#514).
+                    state.inputs[c.id] = _jsonify_for_mcp(
+                        _coerce_sequence(_emptied_number(v, c), c))
             return None
 
         from dash import no_update
@@ -1811,7 +1820,8 @@ class FastDash(ChatAppMixin):
             if not pending:
                 values = [no_update] * len(self.inputs_with_ids)
             else:
-                values = [pending.get(c.id, no_update) for c in self.inputs_with_ids]
+                values = [_sequence_for_widget(pending[c.id], c) if c.id in pending
+                          else no_update for c in self.inputs_with_ids]
             return values + _notices(*seen_notes) + [_applied(revision, seen)]
 
         # Output drain: invoke() → state.pending_outputs → browser output
@@ -1861,6 +1871,7 @@ class FastDash(ChatAppMixin):
         from .mcp import agent_notifications
 
         state = self._mcp_state
+        inputs_by_id = {c.id: c for c in self.inputs_with_ids}
         input_props = {c.id: c.component_property for c in self.inputs_with_ids}
 
         @self.app.callback(websocket=True, persistent=True)
@@ -1876,7 +1887,8 @@ class FastDash(ChatAppMixin):
             while not ws.is_shutdown:
                 pend_in, applied_in = state.pending_inputs.read(applied_in)
                 for cid, value in pend_in.items():
-                    set_props(cid, {input_props.get(cid, "value"): value})
+                    set_props(cid, {input_props.get(cid, "value"):
+                                    _sequence_for_widget(value, inputs_by_id.get(cid))})
 
                 notes, applied_notes = state.read_notices(applied_notes)  # #377
                 if notes:
@@ -2384,29 +2396,28 @@ class FastDash(ChatAppMixin):
                                 push=self._stream_push(stream_handler_func),
                             )
 
-                        if isinstance(output_state, tuple):
-                            self.output_state = list(output_state)
-
-                        else:
-                            self.output_state = [output_state]
+                        output_state = (list(output_state) if isinstance(output_state, tuple)
+                                        else [output_state])
                         _check_return_arity(
-                            self.output_state, len(self.outputs_with_ids),
+                            output_state, len(self.outputs_with_ids),
                             getattr(self.callback_fn, "__name__", "callback"))
 
                         # Transform outputs to fit in the desired components
-                        self.output_state = _transform_outputs(
-                            self.output_state, self.output_tags, self.outputs_with_ids, self.state_counter
+                        output_state = _transform_outputs(
+                            output_state, self.output_tags, self.outputs_with_ids, self.state_counter
                         )
 
-                        # Log the latest output state
-                        self.latest_output_state = self.output_state
+                        # Log the latest output state. The app object is shared
+                        # by every visitor, so what this page gets is always the
+                        # local result, never these (#510).
+                        self.output_state = self.latest_output_state = list(output_state)
 
                     # Mirror this Run's outputs into the per-session store so a
                     # later agent set_layout keeps them (Bug 3). Best-effort: a
                     # missing sid or no layout plumbing makes this a no-op.
                     if _sid and hasattr(self, "_mirror_outputs"):
                         try:
-                            self._mirror_outputs(_sid, self.output_state)
+                            self._mirror_outputs(_sid, output_state)
                         except Exception:                 # noqa: BLE001
                             pass
 
@@ -2418,7 +2429,7 @@ class FastDash(ChatAppMixin):
                     # and blank the output (the intermittent layout->Run clobber).
                     if _run_reset_server and _layout_dirty:
                         try:
-                            children = self._run_reset_children(self.output_state)
+                            children = self._run_reset_children(output_state)
                             # Swapping children remounts the leaves, which makes
                             # Dash re-fire this callback with an empty ctx. Arm
                             # the one-shot token so that expected re-fire is
@@ -2426,25 +2437,18 @@ class FastDash(ChatAppMixin):
                             # so that ordinary page loads, which never set it,
                             # still render (issue #183).
                             self._expect_remount_refire = True
-                            return (self.output_state
+                            return (output_state
                                     + [default_notification, False]
                                     + _extra(children=children, dirty=False))
                         except Exception:                 # noqa: BLE001
                             pass                          # fall back to no-restore
 
-                    return (self.output_state + [default_notification, False]
+                    return (output_state + [default_notification, False]
                             + _extra())
 
                 elif ctx.triggered_id == "reset_inputs":
-                    self.output_state = self.output_state_default
-                    return (self.output_state + [default_notification, False]
-                            + _extra())
-
-                # An update_live app keeps one output_state for every visitor, so a
-                # new visitor with a required input still empty must not be shown
-                # the last result of someone else (#510).
-                elif self.app_initialized and self.update_live is not True:
-                    return (self.output_state + [default_notification, False]
+                    self.output_state = list(self.output_state_default)
+                    return (self.output_state_default + [default_notification, False]
                             + _extra())
 
                 else:
@@ -2771,27 +2775,23 @@ class FastDash(ChatAppMixin):
                             push=self._stream_push(stream_handler_func, _fd["outputs_with_ids"]),
                         )
 
-                    if isinstance(output_state, tuple):
-                        _fd["output_state"] = list(output_state)
-                    else:
-                        _fd["output_state"] = [output_state]
+                    output_state = (list(output_state) if isinstance(output_state, tuple)
+                                    else [output_state])
                     _check_return_arity(
-                        _fd["output_state"], len(_fd["outputs_with_ids"]),
+                        output_state, len(_fd["outputs_with_ids"]),
                         getattr(_fd["fn"], "__name__", "callback"))
 
-                    _fd["output_state"] = _transform_outputs(
-                        _fd["output_state"], _fd["output_tags"],
+                    # Returned from a local: every visitor shares _fd (#510).
+                    output_state = _transform_outputs(
+                        output_state, _fd["output_tags"],
                         _fd["outputs_with_ids"], _fd["state_counter"]
                     )
-                    _fd["latest_output_state"] = _fd["output_state"]
-                    return _fd["output_state"] + [default_notification, False]
+                    _fd["output_state"] = _fd["latest_output_state"] = list(output_state)
+                    return output_state + [default_notification, False]
 
                 elif ctx.triggered_id == reset_id:
                     _fd["output_state"] = list(_fd["output_state_default"])
-                    return _fd["output_state"] + [default_notification, False]
-
-                elif _fd["app_initialized"] and _fd["update_live"] is not True:  # #510
-                    return _fd["output_state"] + [default_notification, False]
+                    return _fd["output_state_default"] + [default_notification, False]
 
                 else:
                     return _fd["output_state_default"] + [default_notification, False]
