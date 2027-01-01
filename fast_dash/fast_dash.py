@@ -49,6 +49,7 @@ from .utils import (
     _transform_inputs,
     _check_required_inputs,
     _error_notification,
+    _stopped_notification,
     _transform_outputs,
     _check_return_arity,
     _warn_unannotated_tuple_return,
@@ -821,6 +822,10 @@ class FastDash(ChatAppMixin):
         self.loader = loader
         self.branding = branding
         self.stream = stream
+        # Stop for a `yield`ing callback (#507). Defaults here so every mode has
+        # them; a single-function app sets `_can_stop` from its callback.
+        self._run_stop = threading.Event()
+        self._can_stop = False
         self.about = about
         # Normalized once, so the stylesheet and the light/dark detection agree;
         # an unknown name warns and falls back to JOURNAL (#281).
@@ -978,6 +983,15 @@ class FastDash(ChatAppMixin):
         # and a chat sidecar's run_app, so a stateful callback is never entered
         # by two threads at once.
         self._host_callback_lock = threading.Lock()
+        # Runs are serialized by the lock above, so one Stop flag per app is
+        # enough: the button sets it and `_drain_generator` closes the generator
+        # at its next yield (#507).
+
+        # A callback that yields can be stopped mid-run (#507); one that
+        # returns a plain value cannot be interrupted and gets no Stop button.
+        self._can_stop = inspect.isgeneratorfunction(callback_fn) or (
+            inspect.isasyncgenfunction(callback_fn)
+        )
 
         if output_labels == "infer":
             self.output_labels = _infer_variable_names(callback_fn, upper_case=True)
@@ -1632,6 +1646,8 @@ class FastDash(ChatAppMixin):
 
             warn_if_exposed(self.run_kwargs)
 
+        self._mount_stop_beacon()
+
         if self._backend:
             self._run_asgi()
             return
@@ -1639,6 +1655,28 @@ class FastDash(ChatAppMixin):
         self.app.run(**self.run_kwargs) if self.mode is None else self.app.run(
             jupyter_mode=self.mode, **self.run_kwargs
         )
+
+    def _mount_stop_beacon(self):
+        """Accept the tab-close beacon that stops a run (#507).
+
+        The page posts to this route from ``beforeunload``, so a closed tab ends
+        the run the way the Stop button does. Only a ``yield``ing app needs it;
+        the ASGI servers do not expose a plain ``route`` here, so that path
+        keeps the button and skips the beacon.
+        """
+        if not self._can_stop or getattr(self, "_stop_beacon_mounted", False):
+            return
+        try:
+            server = self.app.server
+
+            @server.route("/_fast_dash/stop", methods=["POST"])
+            def _fd_stop_beacon():
+                self._run_stop.set()
+                return "", 204
+
+            self._stop_beacon_mounted = True
+        except Exception:                     # noqa: BLE001 - ASGI or another server
+            pass
 
     def _run_asgi(self):
         """Serve the ASGI (FastAPI/Quart) app object directly; see
@@ -1952,7 +1990,9 @@ class FastDash(ChatAppMixin):
             return
 
         if self.inputs is not None:
-            input_groups = _make_input_groups(self.inputs_with_ids, self.update_live)
+            input_groups = _make_input_groups(
+                self.inputs_with_ids, self.update_live, can_stop=self._can_stop
+            )
 
         if self.outputs is not None:
             output_groups = _make_output_groups(self.outputs_with_ids, self.update_live)
@@ -2230,7 +2270,28 @@ class FastDash(ChatAppMixin):
                 # read of loading-overlay.visible); on a dedicated wrapper so it
                 # never collides with the pre-run placeholder class.
                 (Output("output-loading-wrap", "className"), "fd-loading", ""),
-            ],
+            ]
+            + (
+                [
+                    # Run turns into Stop while a `yield`ing callback runs (#507).
+                    (Output("submit_inputs", "style"), {"display": "none"}, {}),
+                    # The loading overlay is invisible but still intercepts
+                    # clicks, so let them through while a stoppable run is in
+                    # progress: otherwise Stop is visible but unclickable (#507).
+                    (Output("loading-overlay", "style"), {"pointerEvents": "none"}, {}),
+                    (
+                        Output("stop_inputs", "style"),
+                        # Above the run's loading overlay, which covers the page
+                        # while the callback runs; without this the Stop button
+                        # is visible but not clickable.
+                        {"display": "block", "position": "relative", "zIndex": 2000},
+                        {"display": "none"},
+                    ),
+                ]
+                if self._can_stop
+                else []
+            ),
+
             # The server-atomic Run-reset adds allow_duplicate Outputs
             # (output-group-col.children / fd-layout-dirty), which Dash requires
             # be paired with a prevent_initial_call that permits duplicates.
@@ -2241,6 +2302,39 @@ class FastDash(ChatAppMixin):
         )
         if self._native_stream:
             _proc_cb_kwargs["websocket"] = True
+
+        if self._can_stop:
+            # Stop sets the flag `_drain_generator` polls; the running callback
+            # closes the generator at its next yield (#507).
+            @self.app.callback(
+                Output("stop_ack", "children"),
+                Input("stop_inputs", "n_clicks"),
+                prevent_initial_call=True,
+            )
+            def _stop_run(n_clicks):
+                self._run_stop.set()
+                return ""
+
+            # Closing the tab stops the run the same way (#507): the browser
+            # posts to the beacon route below from `beforeunload`. Registered
+            # once per page, on the first render.
+            self.app.clientside_callback(
+                """
+                function(n) {
+                    if (window.__fdStopBeacon) {
+                        return window.dash_clientside.no_update;
+                    }
+                    window.__fdStopBeacon = true;
+                    window.addEventListener('beforeunload', function() {
+                        try { navigator.sendBeacon('/_fast_dash/stop'); } catch (e) {}
+                    });
+                    return window.dash_clientside.no_update;
+                }
+                """,
+                Output("stop_ack", "title"),
+                Input("submit_inputs", "n_clicks"),
+                prevent_initial_call=False,
+            )
 
         @self.app.callback(
             [
@@ -2389,12 +2483,17 @@ class FastDash(ChatAppMixin):
                         )
                     # Serialize against a chat sidecar's run_app (A4): never run
                     # the host callback from two threads at once.
+                    self._run_stop.clear()
                     with self._host_callback_lock:
                         with StreamContext(stream_handler_func):
                             output_state = _drain_generator(
                                 _call_callback_with_values(self.callback_fn, inputs),
                                 push=self._stream_push(stream_handler_func),
+                                stop=self._run_stop.is_set if self._can_stop else None,
                             )
+                        stopped = self._run_stop.is_set()
+                        if stopped:
+                            default_notification = _stopped_notification()
 
                         output_state = (list(output_state) if isinstance(output_state, tuple)
                                         else [output_state])
