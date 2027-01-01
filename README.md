@@ -46,6 +46,12 @@ It exists for one job: collapse the gap between a working Python function and a 
 <sub>Fast Dash in one minute. Watch it in 1080p on [docs.fastdash.app](https://docs.fastdash.app).</sub>
 <!-- film:end -->
 
+**See a real task, start to finish:** [`examples/csv_report`](https://github.com/dkedar7/fast_dash/tree/release/examples/csv_report)
+turns any CSV into a chart, a table and a summary file to send on. It's one
+function, and an AI agent can use the same app.
+
+[![The CSV report app: upload a file, pick a column to group by, and get a chart, a table and a download](https://raw.githubusercontent.com/dkedar7/fast_dash/release/examples/csv_report/screenshot.png)](https://github.com/dkedar7/fast_dash/tree/release/examples/csv_report)
+
 ## 30-second example
 
 ```bash
