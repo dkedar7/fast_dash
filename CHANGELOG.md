@@ -19,22 +19,40 @@
   workers and uvicorn.
 
 ### Fixed
-- **`depends_on` works in tabs and steps** (#511). The dependent dropdown stayed
-  empty and Run passed `None`, because only single-function apps wired it.
-- **A table with `Period`, `Interval` or `Path` values, or two-level headers,
-  shows** (#512). It left the page stuck behind the loading overlay with a 500
-  in the server log. These values now show as text and two-level headers are
-  joined into one label.
+- **An `update_live` app no longer shows one visitor's result to the next**
+  (#510). Anyone who opened the page with a required input still empty saw the
+  last result someone else got. They now see the empty starting page, and every
+  run returns its own result rather than one kept on the shared app. Thanks to
+  Atharv Mantri (@atharvmantri) for the fix (#519).
+- **Keyword-only and positional-only parameters work** (#515), in the browser
+  and over MCP. `def f(a, *, b=2)` failed on every Run. Thanks to @mlisre for
+  the fix (#516).
+- **An upload box shows next to a `depends_on` dropdown.** In an app that lists
+  an uploaded CSV's columns, the page never drew the upload box, so there was no
+  way to choose a file. Seen with Dash 4.3.0 and dash-mantine-components 2.3.0,
+  not with the latest releases.
+- **`depends_on` works in tabs and steps** (#511). The dependent dropdown
+  stayed empty and Run passed `None`. Thanks to Atharv Mantri (#522).
+- **A table with `Period`, `Interval`, `Timedelta` or `Path` values, or
+  two-level headers, shows** (#512). The page stayed behind its loading
+  overlay with no error. Those values now show as text, and two-level headers
+  are joined into one label. Thanks to Atharv Mantri (#520).
 - **A multi-select of numbers is drawn** (#514). `c: list = [1, 2, 3]`, as in
-  the docs, showed a label with nothing under it. The options are now shown as
-  text and the callback gets the numbers back, e.g. `[1, 3]`.
-- **An emptied number field is `None`, or its default** (#513). Clearing a
-  number input sent `""` to the function, so `Optional[int]` parameters got a
-  string and a required one skipped the "is required" message. It now gets the
-  parameter's default, or `None` when there is none.
-- **An `update_live` app no longer shows one visitor's result to the next** (#510).
-  A new visitor with a required input still empty saw the last result anyone
-  got; they now see the empty starting page.
+  the docs, showed a label with nothing under it. Your function gets the
+  numbers back, e.g. `[1, 3]`. Thanks to Atharv Mantri (#518).
+- **An emptied number field is no longer an empty string** (#513). An
+  `Optional` input gets `None`, one with a default gets the default, and a
+  required one shows the "is required" message. Thanks to Atharv Mantri (#517).
+- **Each run starts on an empty matplotlib figure** (#468). With `plt.plot(...)`
+  and `return plt.gcf()`, every run drew on top of the last, for every visitor.
+  A returned figure is now closed when the run ends; one your script made before
+  the app stays open. Thanks to Vaibhav Lalwani (@vaibhav4046) (#523).
+- **A table keeps every column when names repeat** (#468). Only the last copy
+  was shown; repeats are now `id`, `id.1`. Thanks to Vaibhav Lalwani (#524).
+- **An unsupported hint keeps its default** (#468). `t: datetime.time =
+  datetime.time(9, 30)` ran with `None`. The text box now shows the default, and
+  your function gets the original value until someone edits it. Thanks to
+  Vaibhav Lalwani (#521).
 - **An agent's change shows in every open tab** (#506). It reached only the
   first tab to ask, and with no tab open it waited for the next visitor, who
   found the agent's inputs and result in their form. A page opened later now

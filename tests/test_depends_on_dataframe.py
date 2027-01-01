@@ -82,3 +82,15 @@ def test_mcp_contract_and_invoke_use_the_uploaded_columns():
     assert _inputs(call)["col"]["options"] == ["city", "sales"]
     out = call("invoke")
     assert out["ok"] is True and out["outputs"] == {"output_output_1": "city"}
+
+
+def test_dropdowns_start_with_an_options_list():
+    # With `data` missing, the page never drew an upload box next to the
+    # dropdown, so there was no way to choose the file it depends on.
+    def report(file: pd.DataFrame, column: str = depends_on("file", lambda df: list(df.columns)),
+               tags: list = None) -> str:
+        return column
+
+    app = FastDash(callback_fn=report)
+    assert app.inputs_with_ids[1].data == []
+    assert app.inputs_with_ids[2].data == []

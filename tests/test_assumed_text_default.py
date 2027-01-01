@@ -69,3 +69,41 @@ def test_an_unsupported_hint_with_no_default_stays_empty():
         return str(t)
 
     assert _shown_value(FastDash(callback_fn=fn)) in (None, "<missing>")
+
+
+def _text_received(fn, value):
+    from fast_dash.utils import _transform_inputs
+    app = FastDash(callback_fn=fn)
+    return _transform_inputs([value], app.input_tags, app.inputs_with_ids)[0]
+
+
+def test_an_untouched_box_passes_the_declared_default():
+    def fn(t: datetime.time = datetime.time(9, 30)) -> str:
+        """Echo."""
+        return str(t)
+
+    assert _text_received(fn, "09:30:00") == datetime.time(9, 30)
+    assert _text_received(fn, "10:00") == "10:00"      # edited: the text itself
+
+
+def test_an_agent_gets_the_declared_default_too():
+    def fn(t: datetime.time = datetime.time(9, 30)) -> str:
+        """Echo."""
+        return f"{type(t).__name__} {t}"
+
+    with FastDash(callback_fn=fn, mcp_server=True).mcp_test_client() as client:
+        out = client.call("invoke")
+    assert out["outputs"]["output_output_1"] == "time 09:30:00"
+
+
+def test_an_arbitrary_object_is_never_printed_on_the_page():
+    class Settings:
+        def __repr__(self):
+            return "Settings(api_key='sk-secret')"
+
+    def fn(cfg: Settings = Settings(), pair: tuple = (Settings(), 1)) -> str:
+        """Echo."""
+        return "ok"
+
+    app = FastDash(callback_fn=fn)
+    assert "sk-secret" not in str([c.to_plotly_json() for c in app.inputs_with_ids])

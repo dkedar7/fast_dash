@@ -1,5 +1,7 @@
 import copy
 import datetime
+import uuid
+import pathlib
 import enum
 import inspect
 import json
@@ -1487,20 +1489,33 @@ def _unknown_hint_message(hint, name):
             "file, annotate it as Upload; for a CSV, as pd.DataFrame.")
 
 
-def _assumed_text_component(default_value):
-    """The text box an unsupported hint falls back to, carrying its default.
+_TEXT_DEFAULT_TYPES = (datetime.time, datetime.timedelta, datetime.date, numbers.Number,
+                       uuid.UUID, pathlib.PurePath)
 
-    "Assuming text" used to drop the declared default on the floor: the shared
-    ``Text`` component has no value, so ``t: datetime.time = datetime.time(9, 30)``
-    warned about the hint and then handed the callback ``None`` (#468). The
-    value the box shows is the default as text, which is what the field is
-    assumed to be.
+
+def _reads_as_text(value):
+    """True for a default whose ``str()`` is its value.
+
+    Any other object's ``str()`` can be a memory address, or a settings object
+    printing its keys, which must not appear on the page.
     """
-    if default_value is None or isinstance(default_value, type):
+    if isinstance(value, (tuple, set, frozenset)):
+        return all(isinstance(v, str) or _reads_as_text(v) for v in value)
+    return isinstance(value, _TEXT_DEFAULT_TYPES)
+
+
+def _assumed_text_component(default_value):
+    """The text box an unsupported hint falls back to, with its default (#468).
+
+    The shared ``Text`` has no value, so ``t: datetime.time =
+    datetime.time(9, 30)`` showed an empty box and ran with ``None``. The box
+    now shows the default as text, and while it is untouched the callback gets
+    the default itself.
+    """
+    if not _reads_as_text(default_value):
         return Text
-    # Same widget as ``Text`` above, so the fallback keeps its shape; only the
-    # declared default is added.
-    return Fastify(
+    # The same widget as ``Text``, so the fallback keeps its shape.
+    component = Fastify(
         component=dmc.Textarea(
             placeholder="",
             autosize=True,
@@ -1511,6 +1526,8 @@ def _assumed_text_component(default_value):
         placeholder="",
         tag="Text",
     )
+    component.assumed_default = default_value
+    return component
 
 
 def _get_component_from_input(hint, default_value=None, name=None):
@@ -1711,17 +1728,18 @@ def _get_component_from_input(hint, default_value=None, name=None):
             # A `list` callback gets [] until something is picked, never None (#204).
             # Mantine takes only string options, so other values are shown as text
             # and mapped back to the original values by `_coerce_sequence` (#514).
+            # Its own {"value", "label"} options pass through untouched.
             options = list(default_value)
             component = Fastify(
                 dmc.MultiSelect(
-                    data=[o if isinstance(o, str) else str(o) for o in options],
+                    data=[o if isinstance(o, (str, dict)) else str(o) for o in options],
                     value=[],
                     searchable=True,
                 ),
                 "value",
                 tag=_default_value_type,
             )
-            if not all(isinstance(o, str) for o in options):
+            if not all(isinstance(o, (str, dict)) for o in options):
                 component.sequence_options = options
 
         elif _default_value_type == "Dictionary":
@@ -1739,6 +1757,7 @@ def _get_component_from_input(hint, default_value=None, name=None):
         else:
             component = Fastify(
                 dmc.MultiSelect(
+                    data=[],
                     value=[],
                     searchable=True
                 ),
@@ -1961,6 +1980,9 @@ def _get_component_from_input(hint, default_value=None, name=None):
             warnings.warn(_unknown_hint_message(hint, name))
             component = _assumed_text_component(default_value)
 
+    if resolved.nullable and getattr(component, "_type", None) == "NumberInput":
+        component.nullable_ = True          # emptied, it passes None (#513)
+
     return component
 
 
@@ -2079,7 +2101,9 @@ def _infer_input_components(func):
             dep = default
             component = Fastify(
                 # Not blankable once chosen, unless the hint is Optional (#499).
+                # Without `data` an upload box on the same page is never drawn.
                 dmc.Select(
+                    data=[],
                     placeholder="Select...",
                     searchable=True,  # its options arrive later, maybe many (#500)
                     **({"clearable": True} if _resolve_typing_hint(hint).nullable
