@@ -1757,6 +1757,7 @@ def _get_component_from_input(hint, default_value=None, name=None):
         else:
             component = Fastify(
                 dmc.MultiSelect(
+                    data=[],
                     value=[],
                     searchable=True
                 ),
@@ -2100,7 +2101,9 @@ def _infer_input_components(func):
             dep = default
             component = Fastify(
                 # Not blankable once chosen, unless the hint is Optional (#499).
+                # Without `data` an upload box on the same page is never drawn.
                 dmc.Select(
+                    data=[],
                     placeholder="Select...",
                     searchable=True,  # its options arrive later, maybe many (#500)
                     **({"clearable": True} if _resolve_typing_hint(hint).nullable

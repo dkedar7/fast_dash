@@ -27,6 +27,9 @@
 - **Keyword-only and positional-only parameters work** (#515), in the browser
   and over MCP. `def f(a, *, b=2)` failed on every Run. Thanks to @mlisre for
   the fix (#516).
+- **An upload box shows next to a `depends_on` dropdown.** In an app that lists
+  an uploaded CSV's columns, the page never drew the upload box, so there was no
+  way to choose a file.
 - **`depends_on` works in tabs and steps** (#511). The dependent dropdown
   stayed empty and Run passed `None`. Thanks to Atharv Mantri (#522).
 - **A table with `Period`, `Interval`, `Timedelta` or `Path` values, or
