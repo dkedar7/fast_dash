@@ -2436,7 +2436,10 @@ class FastDash(ChatAppMixin):
                     return (self.output_state + [default_notification, False]
                             + _extra())
 
-                elif self.app_initialized:
+                # An update_live app keeps one output_state for every visitor, so a
+                # new visitor with a required input still empty must not be shown
+                # the last result of someone else (#510).
+                elif self.app_initialized and self.update_live is not True:
                     return (self.output_state + [default_notification, False]
                             + _extra())
 
@@ -2776,7 +2779,7 @@ class FastDash(ChatAppMixin):
                     _fd["output_state"] = list(_fd["output_state_default"])
                     return _fd["output_state"] + [default_notification, False]
 
-                elif _fd["app_initialized"]:
+                elif _fd["app_initialized"] and _fd["update_live"] is not True:  # #510
                     return _fd["output_state"] + [default_notification, False]
 
                 else:

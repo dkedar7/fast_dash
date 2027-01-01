@@ -1526,6 +1526,19 @@ def _coerce_literal(value, component):
     return value                      # unknown option: hand it back untouched
 
 
+def _coerce_sequence(value, component):
+    """Map a multi-select's option strings back to the list's own values (#514).
+
+    A multi-select can only carry strings, so a ``list = [1, 2, 3]`` default is
+    shown as text; the values are stashed on the component when it is built.
+    """
+    options = getattr(component, "sequence_options", None)
+    if not options or not isinstance(value, (list, tuple)):
+        return value
+    by_text = {str(o): o for o in options}
+    return [by_text.get(v, v) if isinstance(v, str) else v for v in value]
+
+
 def _coerce_date(value, tag):
     """Parse a picker's ISO string into date/datetime (issue #182).
 
@@ -1581,6 +1594,12 @@ def _transform_inputs(inputs, tags, components=None):
         if inp is None:
             transformed_inputs.append(inp)
 
+        elif tag == "Numeric" and isinstance(inp, str) and inp == "":
+            # Mantine's NumberInput reports "" once it has been emptied (#513).
+            # Fall back to the field's starting value: the parameter's default,
+            # or None when it has none (so Optional[int] = None gets None).
+            transformed_inputs.append(getattr(comp, "value", None))
+
         elif tag == "Image":
             transformed_inputs.append(_b64_to_pil(inp))
 
@@ -1595,6 +1614,9 @@ def _transform_inputs(inputs, tags, components=None):
 
         elif tag == "Dictionary":
             transformed_inputs.append(_coerce_dict(inp, comp))
+
+        elif tag == "Sequence":
+            transformed_inputs.append(_coerce_sequence(inp, comp))
 
         elif tag in ("Date", "Timestamp"):
             transformed_inputs.append(_coerce_date(inp, tag))

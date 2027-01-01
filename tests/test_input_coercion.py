@@ -204,3 +204,46 @@ def test_table_values_and_headers_are_json_safe():
     assert _df_records(monthly)[0]["day"] == "2026-01"
     assert set(_df_records(two_level)[0]) == {"g", "v mean", "v max"}
     assert _df_records(paths)[0]["p"] == "/tmp/a"
+# --- #514: a multi-select of numbers ---------------------------------------- #
+
+def test_multiselect_of_numbers_gets_text_options_and_returns_numbers():
+    def fn(c: list = [1, 2, 3]) -> str:
+        """Echo."""
+        return repr(c)
+
+    app = _app(fn)
+    assert app.inputs_with_ids[0].data == ["1", "2", "3"]
+    assert _coerce(app, 0, ["1", "3"], "Sequence") == [1, 3]
+    assert _coerce(app, 0, [], "Sequence") == []
+
+
+def test_multiselect_of_strings_is_unchanged():
+    def fn(c: list = ["a", "b"]) -> str:
+        """Echo."""
+        return repr(c)
+
+    app = _app(fn)
+    assert app.inputs_with_ids[0].data == ["a", "b"]
+    assert _coerce(app, 0, ["b"], "Sequence") == ["b"]
+# --- #513: an emptied number field is None ---------------------------------- #
+
+def test_emptied_number_input_is_none():
+    from typing import Optional
+
+    def fn(limit: Optional[int] = None, label: str = "") -> str:
+        """Echo."""
+        return f"{limit!r}{label}"
+
+    app = _app(fn)
+    assert _coerce(app, 0, "", "Numeric") is None
+    assert _coerce(app, 0, 5, "Numeric") == 5
+    assert _coerce(app, 0, 0, "Numeric") == 0
+    # A number with a default keeps it when the field is emptied.
+    def with_default(qty: int = 2) -> str:
+        """Echo."""
+        return str(qty)
+
+    assert _coerce(_app(with_default), 0, "", "Numeric") == 2
+    # An emptied text box still sends its empty string.
+    assert _coerce(app, 1, "", "Text") == ""
+

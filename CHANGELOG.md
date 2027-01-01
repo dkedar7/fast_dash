@@ -23,6 +23,16 @@
   shows** (#512). It left the page stuck behind the loading overlay with a 500
   in the server log. These values now show as text and two-level headers are
   joined into one label.
+- **A multi-select of numbers is drawn** (#514). `c: list = [1, 2, 3]`, as in
+  the docs, showed a label with nothing under it. The options are now shown as
+  text and the callback gets the numbers back, e.g. `[1, 3]`.
+- **An emptied number field is `None`, or its default** (#513). Clearing a
+  number input sent `""` to the function, so `Optional[int]` parameters got a
+  string and a required one skipped the "is required" message. It now gets the
+  parameter's default, or `None` when there is none.
+- **An `update_live` app no longer shows one visitor's result to the next** (#510).
+  A new visitor with a required input still empty saw the last result anyone
+  got; they now see the empty starting page.
 - **An agent's change shows in every open tab** (#506). It reached only the
   first tab to ask, and with no tab open it waited for the next visitor, who
   found the agent's inputs and result in their form. A page opened later now
