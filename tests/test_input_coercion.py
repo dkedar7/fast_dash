@@ -203,4 +203,25 @@ def test_multiselect_of_strings_is_unchanged():
     app = _app(fn)
     assert app.inputs_with_ids[0].data == ["a", "b"]
     assert _coerce(app, 0, ["b"], "Sequence") == ["b"]
+# --- #513: an emptied number field is None ---------------------------------- #
+
+def test_emptied_number_input_is_none():
+    from typing import Optional
+
+    def fn(limit: Optional[int] = None, label: str = "") -> str:
+        """Echo."""
+        return f"{limit!r}{label}"
+
+    app = _app(fn)
+    assert _coerce(app, 0, "", "Numeric") is None
+    assert _coerce(app, 0, 5, "Numeric") == 5
+    assert _coerce(app, 0, 0, "Numeric") == 0
+    # A number with a default keeps it when the field is emptied.
+    def with_default(qty: int = 2) -> str:
+        """Echo."""
+        return str(qty)
+
+    assert _coerce(_app(with_default), 0, "", "Numeric") == 2
+    # An emptied text box still sends its empty string.
+    assert _coerce(app, 1, "", "Text") == ""
 

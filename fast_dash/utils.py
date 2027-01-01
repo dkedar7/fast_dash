@@ -1554,6 +1554,12 @@ def _transform_inputs(inputs, tags, components=None):
         if inp is None:
             transformed_inputs.append(inp)
 
+        elif tag == "Numeric" and isinstance(inp, str) and inp == "":
+            # Mantine's NumberInput reports "" once it has been emptied (#513).
+            # Fall back to the field's starting value: the parameter's default,
+            # or None when it has none (so Optional[int] = None gets None).
+            transformed_inputs.append(getattr(comp, "value", None))
+
         elif tag == "Image":
             transformed_inputs.append(_b64_to_pil(inp))
 
