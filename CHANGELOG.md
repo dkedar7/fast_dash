@@ -19,6 +19,10 @@
   workers and uvicorn.
 
 ### Fixed
+- **An emptied number field is `None`, or its default** (#513). Clearing a
+  number input sent `""` to the function, so `Optional[int]` parameters got a
+  string and a required one skipped the "is required" message. It now gets the
+  parameter's default, or `None` when there is none.
 - **An `update_live` app no longer shows one visitor's result to the next** (#510).
   A new visitor with a required input still empty saw the last result anyone
   got; they now see the empty starting page.
