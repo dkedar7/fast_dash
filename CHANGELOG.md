@@ -19,6 +19,9 @@
   workers and uvicorn.
 
 ### Fixed
+- **A multi-select of numbers is drawn** (#514). `c: list = [1, 2, 3]`, as in
+  the docs, showed a label with nothing under it. The options are now shown as
+  text and the callback gets the numbers back, e.g. `[1, 3]`.
 - **An emptied number field is `None`, or its default** (#513). Clearing a
   number input sent `""` to the function, so `Optional[int]` parameters got a
   string and a required one skipped the "is required" message. It now gets the
