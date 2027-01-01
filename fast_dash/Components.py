@@ -1683,15 +1683,20 @@ def _get_component_from_input(hint, default_value=None, name=None):
 
         elif _default_value_type == "Sequence":
             # A `list` callback gets [] until something is picked, never None (#204).
+            # Mantine takes only string options, so other values are shown as text
+            # and mapped back to the original values by `_coerce_sequence` (#514).
+            options = list(default_value)
             component = Fastify(
                 dmc.MultiSelect(
-                    data=default_value,
+                    data=[o if isinstance(o, str) else str(o) for o in options],
                     value=[],
                     searchable=True,
                 ),
                 "value",
                 tag=_default_value_type,
             )
+            if not all(isinstance(o, str) for o in options):
+                component.sequence_options = options
 
         elif _default_value_type == "Dictionary":
             # A `list` callback gets [] until something is picked, never None (#204).
