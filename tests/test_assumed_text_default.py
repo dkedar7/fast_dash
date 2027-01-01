@@ -1,0 +1,71 @@
+"""An unsupported hint still keeps the default the signature declares (#468).
+
+"Assuming text" only says which widget to draw. The declared default has to
+reach the field as well: it used to be dropped, so the box rendered empty and
+a Run handed the callback ``None`` for a parameter whose default was set.
+"""
+
+import datetime
+from decimal import Decimal
+
+from fast_dash import FastDash
+
+
+def _shown_value(app):
+    component = app.inputs_with_ids[0]
+    return getattr(component, component.component_property, "<missing>")
+
+
+def test_the_fallback_keeps_the_shape_of_Text():
+    # tests/test_fast_dash_autodetect.py::test_fdco012 pins this: the assumed
+    # text box is the same widget as the shared Text.
+    import dash_mantine_components as dmc
+
+    def fn(t: datetime.time = datetime.time(9, 30)) -> str:
+        """Echo."""
+        return str(t)
+
+    component = FastDash(callback_fn=fn).inputs_with_ids[0]
+    assert component.__doc__ == dmc.Textarea().__doc__
+    assert not hasattr(component, "type")
+
+
+def test_time_hint_keeps_its_default():
+    def fn(t: datetime.time = datetime.time(9, 30)) -> str:
+        """Echo."""
+        return str(t)
+
+    assert _shown_value(FastDash(callback_fn=fn)) == "09:30:00"
+
+
+def test_decimal_hint_keeps_its_default():
+    def fn(amount: Decimal = Decimal("1.5")) -> str:
+        """Echo."""
+        return str(amount)
+
+    assert _shown_value(FastDash(callback_fn=fn)) == "1.5"
+
+
+def test_tuple_hint_keeps_its_default():
+    def fn(pair: tuple = (1, 2)) -> str:
+        """Echo."""
+        return str(pair)
+
+    assert _shown_value(FastDash(callback_fn=fn)) == "(1, 2)"
+
+
+def test_text_hint_with_an_unsupported_default_keeps_it():
+    # The hint is supported (text) but the default's type is not: same rule.
+    def fn(when: str = datetime.time(9, 30)) -> str:
+        """Echo."""
+        return str(when)
+
+    assert _shown_value(FastDash(callback_fn=fn)) == "09:30:00"
+
+
+def test_an_unsupported_hint_with_no_default_stays_empty():
+    def fn(t: datetime.time) -> str:
+        """Echo."""
+        return str(t)
+
+    assert _shown_value(FastDash(callback_fn=fn)) in (None, "<missing>")
