@@ -187,3 +187,39 @@ def test_invoke_passes_none_to_an_optional_hint():
     call = _mcp(FastDash(callback_fn=f, mcp_server=True))
     out = call("invoke", {"inputs": {"note": None}})
     assert out["ok"] is True and out["outputs"] == {"output_output_1": "note=None"}
+
+
+# --- update_live: one visitor's result is not shown to the next (#510) ------- #
+
+def _post_live(app, changed_id, values):
+    client = app.app.server.test_client()
+    key, cb = next(
+        (k, cb) for k, cb in app.app.callback_map.items()
+        if any(i.get("id") == changed_id for i in cb.get("inputs", []))
+        and cb.get("output") and "sendNotifications" in k
+    )
+    outs = cb["output"] if isinstance(cb["output"], (list, tuple)) else [cb["output"]]
+    payload = {
+        "output": key,
+        "outputs": [{"id": o.component_id, "property": o.component_property} for o in outs],
+        "inputs": [{"id": i["id"], "property": i["property"], "value": values.get(i["id"])}
+                   for i in cb["inputs"]],
+        "state": [{"id": s["id"], "property": s["property"], "value": values.get(s["id"])}
+                  for s in cb.get("state", [])],
+        "changedPropIds": [f"{changed_id}.value"],
+    }
+    r = client.post("/_dash-update-component", data=json.dumps(payload),
+                    headers={"Content-Type": "application/json"})
+    assert r.status_code == 200, r.data
+    return json.dumps((r.get_json() or {}).get("response", {}))
+
+
+def test_update_live_does_not_show_the_last_result_to_a_new_visitor():
+    def lookup(email: str) -> str:
+        return f"Private record for {email}"
+
+    app = FastDash(callback_fn=lookup, update_live=True)
+    first = _post_live(app, "email", {"email": "alice@example.com"})
+    assert "alice@example.com" in first
+    second = _post_live(app, "email", {"email": None})
+    assert "alice@example.com" not in second
