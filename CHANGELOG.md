@@ -1,6 +1,6 @@
-# Release
+# Release 0.7.54
 
-## Unreleased
+## 0.7.54 (2027-01-01)
 
 ### Added
 - **`async def` callbacks** (#489), including async generators, work like any
