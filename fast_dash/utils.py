@@ -409,7 +409,15 @@ def _mpl_to_b64(fig):
         str: Base64 string of the input image
     """
     buffered = BytesIO()
-    fig.savefig(buffered, format="PNG")
+    try:
+        fig.savefig(buffered, format="PNG")
+    finally:
+        # The app holds the pixels now, so drop the figure. pyplot keeps the
+        # figure a callback drew on as its current one, and the next run's
+        # `plt.plot(...)` then draws on top of it: two runs showed both lines
+        # (#468). Closing it makes each run start from an empty figure.
+        if plt.fignum_exists(getattr(fig, "number", None)):
+            plt.close(fig)
     img_str = base64.b64encode(buffered.getvalue()).decode("utf-8")
     img_str = f"data:image/png;base64,{img_str}"
 
