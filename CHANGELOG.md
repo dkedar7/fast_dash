@@ -29,7 +29,8 @@
   the fix (#516).
 - **An upload box shows next to a `depends_on` dropdown.** In an app that lists
   an uploaded CSV's columns, the page never drew the upload box, so there was no
-  way to choose a file.
+  way to choose a file. Seen with Dash 4.3.0 and dash-mantine-components 2.3.0,
+  not with the latest releases.
 - **`depends_on` works in tabs and steps** (#511). The dependent dropdown
   stayed empty and Run passed `None`. Thanks to Atharv Mantri (#522).
 - **A table with `Period`, `Interval`, `Timedelta` or `Path` values, or
