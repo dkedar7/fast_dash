@@ -1,7 +1,7 @@
 [tool]
 [project]
 name = "fast_dash"
-version = "0.7.53"
+version = "0.7.54"
 description = "Turn a Python function into a web app with one decorator. Type hints become the inputs and outputs. Add a chat assistant, or open the app to AI agents over MCP. An alternative to Streamlit and Gradio, built on Plotly Dash."
 keywords = ["webdevelopment", "python", "machine-learning", "data-science", "data-visualization", "dash"]
 authors = [
