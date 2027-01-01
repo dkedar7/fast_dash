@@ -1201,6 +1201,9 @@ class FastDash(ChatAppMixin):
         self.app.title = self.title or ""
         self._set_steps_layout()
         self._register_steps_callbacks()
+        for sd in self.step_data:
+            # depends_on dropdowns of each step (#511)
+            self._register_depends_on_callbacks(sd["prefix"], sd["inputs_with_ids"])
 
         if self.has_chat_sidecar:
             self._init_chat_sidecar()
@@ -2489,13 +2492,18 @@ class FastDash(ChatAppMixin):
         # Wire depends_on callbacks
         self._register_depends_on_callbacks()
 
-    def _register_depends_on_callbacks(self, prefix=""):
-        """Register callbacks for inputs that use depends_on."""
+    def _register_depends_on_callbacks(self, prefix="", inputs=None):
+        """Register callbacks for inputs that use depends_on.
+
+        ``inputs`` is the form to wire (a tab's or step's own inputs, with its
+        ``prefix``); by default the single-function app's inputs.
+        """
+        inputs = self.inputs_with_ids if inputs is None else inputs
         # Prefer the exact component id after removing the shared prefix.
         # A real parameter may itself begin with "input_", so stripping that
         # marker unconditionally makes depends_on("input_country", ...) miss.
         name_to_component = {}
-        for inp in self.inputs_with_ids:
+        for inp in inputs:
             key = inp.id
             if prefix and key.startswith(prefix):
                 key = key[len(prefix):]
@@ -2503,7 +2511,7 @@ class FastDash(ChatAppMixin):
             if key.startswith("input_"):
                 name_to_component.setdefault(key[len("input_"):], inp)
 
-        for inp in self.inputs_with_ids:
+        for inp in inputs:
             if not hasattr(inp, "_depends_on_parent"):
                 continue
 
@@ -2605,6 +2613,8 @@ class FastDash(ChatAppMixin):
         """Register per-function callbacks for multi-function mode."""
         for idx, fd in enumerate(self.func_data):
             self._register_fn_callback(idx, fd)
+            # depends_on dropdowns of each tab / step (#511)
+            self._register_depends_on_callbacks(fd["prefix"], fd["inputs_with_ids"])
 
         # Tab switcher: toggle visibility of per-tab input/output panels.
         n_tabs = len(self.func_data)
