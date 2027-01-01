@@ -180,3 +180,27 @@ def test_update_live_app_renders_on_every_page_load():
         assert response, f"page load {expected} returned no outputs (blank page)"
         rendered = " ".join(str(v) for v in response.values())
         assert f"render {expected}" in rendered, rendered
+
+
+# --- #514: a multi-select of numbers ---------------------------------------- #
+
+def test_multiselect_of_numbers_gets_text_options_and_returns_numbers():
+    def fn(c: list = [1, 2, 3]) -> str:
+        """Echo."""
+        return repr(c)
+
+    app = _app(fn)
+    assert app.inputs_with_ids[0].data == ["1", "2", "3"]
+    assert _coerce(app, 0, ["1", "3"], "Sequence") == [1, 3]
+    assert _coerce(app, 0, [], "Sequence") == []
+
+
+def test_multiselect_of_strings_is_unchanged():
+    def fn(c: list = ["a", "b"]) -> str:
+        """Echo."""
+        return repr(c)
+
+    app = _app(fn)
+    assert app.inputs_with_ids[0].data == ["a", "b"]
+    assert _coerce(app, 0, ["b"], "Sequence") == ["b"]
+
