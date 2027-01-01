@@ -13,6 +13,7 @@ import json
 import numbers
 import threading
 from io import BytesIO
+from pathlib import PurePath
 
 import dash
 from dash import html, dcc, Patch
@@ -1226,6 +1227,45 @@ def _make_download_children(download_dict, component_id):
     ], className="fd-download")
 
 
+def _display_safe(df):
+    """``df`` with text column labels and JSON-safe cells, for a table (#512).
+
+    Two-level headers (``agg(["mean", "max"])``) flatten to one label, and
+    ``Period``, ``Interval``, ``Path`` and other non-JSON values show as text,
+    so the browser gets a table instead of a 500.
+    """
+    try:
+        out = df
+        if isinstance(out.columns, pd.MultiIndex):
+            out = out.copy()
+            out.columns = [" ".join(str(p) for p in c if str(p)) for c in out.columns]
+        elif any(not isinstance(c, str) for c in out.columns):
+            out = out.copy()
+            out.columns = [str(c) for c in out.columns]
+        for col in out.columns:
+            ser = out[col]
+            if isinstance(ser, pd.DataFrame):       # duplicate labels: leave as is
+                continue
+            if isinstance(ser.dtype, pd.CategoricalDtype):    # e.g. pd.cut bins
+                ser = ser.astype(object)
+            if isinstance(ser.dtype, (pd.PeriodDtype, pd.IntervalDtype)):
+                ser = ser.astype(str)
+            elif ser.dtype == object and ser.map(
+                lambda v: isinstance(v, (pd.Period, pd.Interval, PurePath))
+            ).any():
+                ser = ser.map(
+                    lambda v: str(v) if isinstance(v, (pd.Period, pd.Interval, PurePath)) else v
+                )
+            else:
+                continue
+            if out is df:
+                out = out.copy()
+            out[col] = ser
+        return out
+    except Exception:  # noqa: BLE001 - never lose the table over its labels
+        return df
+
+
 def _with_index(df):
     """``df`` with a meaningful index moved into leading column(s) (#477).
 
@@ -1243,7 +1283,7 @@ def _with_index(df):
         if idx.nlevels == 1 and idx.name is None and (
             isinstance(idx, pd.RangeIndex) or pd.api.types.is_integer_dtype(idx.dtype)
         ):
-            return df
+            return _display_safe(df)
         taken = {str(c) for c in df.columns}
         names = []
         for i, n in enumerate(idx.names):
@@ -1256,7 +1296,7 @@ def _with_index(df):
             names.append(cand)
         out = df.copy()
         out.index = out.index.set_names(names)
-        return out.reset_index()
+        return _display_safe(out.reset_index())
     except Exception:  # noqa: BLE001 - never lose the table over its labels
         return df
 

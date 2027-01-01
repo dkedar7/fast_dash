@@ -225,3 +225,25 @@ def test_multiselect_of_strings_is_unchanged():
     assert app.inputs_with_ids[0].data == ["a", "b"]
     assert _coerce(app, 0, ["b"], "Sequence") == ["b"]
 
+# --- #512: tables with Period / Interval / Path values or two-level headers --- #
+
+def test_table_values_and_headers_are_json_safe():
+    import pathlib
+
+    import pandas as pd
+
+    from fast_dash.utils import _df_records
+
+    df = pd.DataFrame({"day": pd.date_range("2026-01-01", periods=60), "v": range(60)})
+    monthly = df.groupby(df["day"].dt.to_period("M"))["v"].sum().reset_index()
+    binned = df.groupby(pd.cut(df["v"], [0, 30, 60]).rename("bin"), observed=True)["v"].sum().reset_index()
+    two_level = pd.DataFrame({"g": ["a", "a", "b"], "v": [1, 2, 3]}).groupby("g").agg({"v": ["mean", "max"]})
+    paths = pd.DataFrame({"p": [pathlib.Path("/tmp/a")]})
+
+    for table in (monthly, binned, two_level, paths):
+        records = _df_records(table)
+        json.dumps(records)                     # no TypeError
+        assert all(isinstance(k, str) for k in records[0])
+    assert _df_records(monthly)[0]["day"] == "2026-01"
+    assert set(_df_records(two_level)[0]) == {"g", "v mean", "v max"}
+    assert _df_records(paths)[0]["p"] == "/tmp/a"
