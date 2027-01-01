@@ -1222,6 +1222,38 @@ def _make_download_children(download_dict, component_id):
     ])
 
 
+def _unique_columns(df):
+    """``df`` with repeated column names made unique (#468).
+
+    ``to_dict(orient="records")`` keeps only the last copy of a repeated name,
+    so ``pd.concat([a, b], axis=1)`` on two frames that both have ``id``/``v``
+    showed two columns and silently dropped the other two -- the only notice
+    was a pandas warning in the server log. Renaming the repeats keeps every
+    column, and a table's ``columns`` list then matches its records.
+    """
+    if df.columns.is_unique:
+        return df
+    seen = {}
+    names = []
+    for column in df.columns:
+        name = str(column)
+        if name not in seen:
+            seen[name] = 0
+            names.append(column)
+            continue
+        k = seen[name] + 1
+        candidate = f"{name}.{k}"
+        while candidate in seen:
+            k += 1
+            candidate = f"{name}.{k}"
+        seen[name] = k
+        seen[candidate] = 0
+        names.append(candidate)
+    out = df.copy()
+    out.columns = names
+    return out
+
+
 def _with_index(df):
     """``df`` with a meaningful index moved into leading column(s) (#477).
 
@@ -1231,6 +1263,7 @@ def _with_index(df):
     index (the default, or what filtering and sorting leave) stays hidden.
     """
     try:
+        df = _unique_columns(df)
         idx = df.index
         if idx.nlevels == 1 and idx.name is None and (
             isinstance(idx, pd.RangeIndex) or pd.api.types.is_integer_dtype(idx.dtype)
