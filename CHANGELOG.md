@@ -19,6 +19,10 @@
   workers and uvicorn.
 
 ### Fixed
+- **A table with `Period`, `Interval` or `Path` values, or two-level headers,
+  shows** (#512). It left the page stuck behind the loading overlay with a 500
+  in the server log. These values now show as text and two-level headers are
+  joined into one label.
 - **An agent's change shows in every open tab** (#506). It reached only the
   first tab to ask, and with no tab open it waited for the next visitor, who
   found the agent's inputs and result in their form. A page opened later now
