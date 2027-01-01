@@ -19,6 +19,10 @@
   workers and uvicorn.
 
 ### Fixed
+- **A table with `Period`, `Interval` or `Path` values, or two-level headers,
+  shows** (#512). It left the page stuck behind the loading overlay with a 500
+  in the server log. These values now show as text and two-level headers are
+  joined into one label.
 - **A multi-select of numbers is drawn** (#514). `c: list = [1, 2, 3]`, as in
   the docs, showed a label with nothing under it. The options are now shown as
   text and the callback gets the numbers back, e.g. `[1, 3]`.
