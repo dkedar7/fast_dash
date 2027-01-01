@@ -28,6 +28,7 @@ from .Components import (
 )
 
 from .utils import (
+    _call_callback_with_values,
     _plain_callable,
     _register_upload_labels,
     _warn_on_react_mismatch,
@@ -2379,7 +2380,7 @@ class FastDash(ChatAppMixin):
                     with self._host_callback_lock:
                         with StreamContext(stream_handler_func):
                             output_state = _drain_generator(
-                                self.callback_fn(*inputs),
+                                _call_callback_with_values(self.callback_fn, inputs),
                                 push=self._stream_push(stream_handler_func),
                             )
 
@@ -2766,7 +2767,7 @@ class FastDash(ChatAppMixin):
 
                     with StreamContext(stream_handler_func):
                         output_state = _drain_generator(
-                            _fd["fn"](*inputs),
+                            _call_callback_with_values(_fd["fn"], inputs),
                             push=self._stream_push(stream_handler_func, _fd["outputs_with_ids"]),
                         )
 

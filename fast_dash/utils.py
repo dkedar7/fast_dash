@@ -433,6 +433,63 @@ def _get_input_names_from_callback_fn(callback_fn):
     return parameter_list
 
 
+def _call_callback_with_values(callback_fn, values):
+    """Invoke ``callback_fn`` honoring positional-only and keyword-only parameters."""
+    try:
+        parameters = list(inspect.signature(callback_fn).parameters.values())
+    except (TypeError, ValueError):
+        return callback_fn(*values)
+
+    has_var_positional = any(
+        param.kind == inspect.Parameter.VAR_POSITIONAL for param in parameters
+    )
+    args = []
+    kwargs = {}
+    for param, value in zip(parameters, values):
+        if param.kind == inspect.Parameter.KEYWORD_ONLY:
+            kwargs[param.name] = value
+        elif param.kind == inspect.Parameter.POSITIONAL_ONLY:
+            args.append(value)
+        elif param.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD:
+            if has_var_positional:
+                args.append(value)
+            else:
+                kwargs[param.name] = value
+        elif param.kind == inspect.Parameter.VAR_POSITIONAL:
+            args.append(value)
+    return callback_fn(*args, **kwargs)
+
+
+def _call_callback_with_kwargs(callback_fn, kwargs):
+    """Invoke ``callback_fn`` from keyword arguments, passing positional-only ones by position."""
+    try:
+        parameters = list(inspect.signature(callback_fn).parameters.values())
+    except (TypeError, ValueError):
+        return callback_fn(**kwargs)
+
+    if not any(param.kind == inspect.Parameter.POSITIONAL_ONLY for param in parameters):
+        return callback_fn(**kwargs)
+
+    args = []
+    remaining = dict(kwargs)
+    for param in parameters:
+        if param.kind == inspect.Parameter.POSITIONAL_ONLY:
+            if param.name in remaining:
+                args.append(remaining.pop(param.name))
+            elif param.default is not inspect.Parameter.empty:
+                args.append(param.default)
+            else:
+                break
+        elif (
+            param.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD
+            and param.name in remaining
+        ):
+            args.append(remaining.pop(param.name))
+        else:
+            break
+    return callback_fn(*args, **remaining)
+
+
 # --- MCP serialization helpers --------------------------------------------
 # Used by fast_dash.mcp for resource reads and history writes. Live here
 # (not in mcp.py) so they're available without the optional `mcp` dep.

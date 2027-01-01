@@ -2724,8 +2724,8 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
 
         t0 = time.time()
         try:
-            from fast_dash.utils import _drain_generator
-            result = fd.callback_fn(**kwargs)
+            from fast_dash.utils import _call_callback_with_kwargs, _drain_generator
+            result = _call_callback_with_kwargs(fd.callback_fn, kwargs)
             progress = _PROGRESS.get()
             if progress is not None and (inspect.isgenerator(result) or inspect.isasyncgen(result)):
                 # The caller asked for progress: each yielded frame goes out as
