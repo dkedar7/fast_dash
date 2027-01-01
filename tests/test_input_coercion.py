@@ -180,3 +180,27 @@ def test_update_live_app_renders_on_every_page_load():
         assert response, f"page load {expected} returned no outputs (blank page)"
         rendered = " ".join(str(v) for v in response.values())
         assert f"render {expected}" in rendered, rendered
+
+
+# --- #513: an emptied number field is None ---------------------------------- #
+
+def test_emptied_number_input_is_none():
+    from typing import Optional
+
+    def fn(limit: Optional[int] = None, label: str = "") -> str:
+        """Echo."""
+        return f"{limit!r}{label}"
+
+    app = _app(fn)
+    assert _coerce(app, 0, "", "Numeric") is None
+    assert _coerce(app, 0, 5, "Numeric") == 5
+    assert _coerce(app, 0, 0, "Numeric") == 0
+    # A number with a default keeps it when the field is emptied.
+    def with_default(qty: int = 2) -> str:
+        """Echo."""
+        return str(qty)
+
+    assert _coerce(_app(with_default), 0, "", "Numeric") == 2
+    # An emptied text box still sends its empty string.
+    assert _coerce(app, 1, "", "Text") == ""
+
