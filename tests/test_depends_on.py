@@ -224,3 +224,33 @@ def test_depends_on_parent_named_input_prefix_registers_callback():
         )
     ]
     assert dependency_callbacks
+
+
+# --- tabs and steps (#511) ---
+
+_STATES = {"USA": ["California", "Texas"], "India": ["Delhi", "Kerala"]}
+
+
+def _pick(country: str = list(_STATES), state: str = depends_on("country", lambda c: _STATES[c])) -> str:
+    """Pick a state."""
+    return f"{state}, {country}"
+
+
+def _last(note: str = "x") -> str:
+    """Finish."""
+    return note
+
+
+def test_depends_on_is_wired_in_tabs():
+    app = FastDash([_pick, _last])
+    assert any("func0_state.data" in k for k in app.app.callback_map)
+
+
+def test_depends_on_is_wired_in_steps():
+    app = FastDash(steps=[_pick, _last])
+    assert any("step0_state.data" in k for k in app.app.callback_map)
+
+
+def test_depends_on_single_function_still_wired():
+    app = FastDash(callback_fn=_pick)
+    assert any(k.startswith("..state.data") for k in app.app.callback_map)

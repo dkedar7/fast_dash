@@ -19,6 +19,8 @@
   workers and uvicorn.
 
 ### Fixed
+- **`depends_on` works in tabs and steps** (#511). The dependent dropdown stayed
+  empty and Run passed `None`, because only single-function apps wired it.
 - **A table with `Period`, `Interval` or `Path` values, or two-level headers,
   shows** (#512). It left the page stuck behind the loading overlay with a 500
   in the server log. These values now show as text and two-level headers are
