@@ -203,4 +203,25 @@ def test_emptied_number_input_is_none():
     assert _coerce(_app(with_default), 0, "", "Numeric") == 2
     # An emptied text box still sends its empty string.
     assert _coerce(app, 1, "", "Text") == ""
+# --- #514: a multi-select of numbers ---------------------------------------- #
+
+def test_multiselect_of_numbers_gets_text_options_and_returns_numbers():
+    def fn(c: list = [1, 2, 3]) -> str:
+        """Echo."""
+        return repr(c)
+
+    app = _app(fn)
+    assert app.inputs_with_ids[0].data == ["1", "2", "3"]
+    assert _coerce(app, 0, ["1", "3"], "Sequence") == [1, 3]
+    assert _coerce(app, 0, [], "Sequence") == []
+
+
+def test_multiselect_of_strings_is_unchanged():
+    def fn(c: list = ["a", "b"]) -> str:
+        """Echo."""
+        return repr(c)
+
+    app = _app(fn)
+    assert app.inputs_with_ids[0].data == ["a", "b"]
+    assert _coerce(app, 0, ["b"], "Sequence") == ["b"]
 
