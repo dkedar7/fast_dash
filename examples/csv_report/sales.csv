@@ -1,0 +1,49 @@
+date,region,product,units,revenue
+2026-01-05,North,Backpack,80,4640
+2026-01-02,South,Headphones,42,3738
+2026-01-18,East,Notebook,93,418.5
+2026-01-19,West,Notebook,38,171.0
+2026-02-17,North,Notebook,78,351.0
+2026-02-03,South,Desk lamp,15,480
+2026-02-03,East,Headphones,59,5251
+2026-02-18,West,Desk lamp,22,704
+2026-03-27,North,Headphones,23,2047
+2026-03-08,South,Notebook,56,252.0
+2026-03-19,East,Notebook,72,324.0
+2026-03-08,West,Headphones,20,1780
+2026-04-28,North,Notebook,55,247.5
+2026-04-14,South,Desk lamp,26,832
+2026-04-04,East,Desk lamp,70,2240
+2026-04-27,West,Backpack,49,2842
+2026-05-19,North,Desk lamp,26,832
+2026-05-04,South,Desk lamp,30,960
+2026-05-02,East,Notebook,72,324.0
+2026-05-22,West,Desk lamp,45,1440
+2026-06-11,North,Headphones,69,6141
+2026-06-15,South,Headphones,39,3471
+2026-06-08,East,Backpack,50,2900
+2026-06-25,West,Desk lamp,57,1824
+2026-07-19,North,Desk lamp,25,800
+2026-07-16,South,Backpack,37,2146
+2026-07-15,East,Backpack,85,4930
+2026-07-03,West,Backpack,52,3016
+2026-08-14,North,Notebook,52,234.0
+2026-08-11,South,Desk lamp,47,1504
+2026-08-16,East,Desk lamp,102,3264
+2026-08-22,West,Headphones,19,1691
+2026-09-18,North,Notebook,68,306.0
+2026-09-23,South,Backpack,28,1624
+2026-09-16,East,Backpack,75,4350
+2026-09-27,West,Headphones,21,1869
+2026-10-09,North,Notebook,80,360.0
+2026-10-22,South,Headphones,44,3916
+2026-10-24,East,Notebook,29,130.5
+2026-10-19,West,Backpack,54,3132
+2026-11-23,North,Headphones,38,3382
+2026-11-22,South,Headphones,53,4717
+2026-11-15,East,Backpack,27,1566
+2026-11-20,West,Backpack,27,1566
+2026-12-02,North,Notebook,51,229.5
+2026-12-10,South,Desk lamp,48,1536
+2026-12-08,East,Desk lamp,87,2784
+2026-12-28,West,Headphones,40,3560

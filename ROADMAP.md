@@ -38,27 +38,25 @@ starting, so two people don't do the same work.
 1. **Say who Fast Dash is for on the README's first screen.** Lead with "one
    function, usable by people and by AI agents", and say when Streamlit or
    Gradio is the better choice.
-2. **A real demo app.** One everyday task from start to finish, such as
-   "upload a CSV, group it, share the chart", as a runnable example linked from
-   the README.
-3. **A Stop button for long runs.** A `yield`ing function should stop when
+2. **A Stop button for long runs.** A `yield`ing function should stop when
    someone presses Stop or closes the tab, as it already does for an agent (#507).
-4. **Show the app inside an AI chat.** An agent can drive an app over MCP, but
+3. **Show the app inside an AI chat.** An agent can drive an app over MCP, but
    the person has to open a browser to see it. The MCP Apps extension lets a
    tool show a page in the chat, and Claude, ChatGPT, VS Code and Goose support
    it. First step: show the running app after an agent's `invoke`, and keep
    today's text answer for clients without it.
-5. **A better default layout for several outputs.** Three outputs share one row
+4. **A better default layout for several outputs.** Three outputs share one row
    today, which squeezes charts and cuts off text. Charts and tables should get
    the width they need without a `mosaic`.
-6. **Working without public CDNs.** The deployment guide lists the hosts a page
+5. **Working without public CDNs.** The deployment guide lists the hosts a page
    needs. Next: the default theme and the page's own icons come with the package,
    and `theme=` takes your own CSS file (#455).
-7. **A comparison page in the docs.** The same small app in Fast Dash, Streamlit
+6. **A comparison page in the docs.** The same small app in Fast Dash, Streamlit
    and Gradio, with honest trade-offs.
-8. **Live updates for a connected agent.** Tell an agent when a person changes
+7. **Live updates for a connected agent.** Tell an agent when a person changes
    the page, so it needn't keep asking (#398).
 
-Recently done: async callbacks (#489), agent changes in every open tab (#506), a
+Recently done: a real demo app, from a CSV to a summary to share
+(`examples/csv_report`), async callbacks (#489), agent changes in every open tab (#506), a
 table of what each input passes, type to filter long dropdowns (#500), and a
 check that a deployed app really streams (#352).

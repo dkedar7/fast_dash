@@ -84,6 +84,8 @@ Thanks also to @ateeqrehman8-mkt, whose PR (#474) worked out the same required
 input check that shipped in 0.7.49.
 
 ### Documentation
+- **A real demo app**, `examples/csv_report`: upload a CSV, group it, and share the
+  chart, table and summary file. Linked from the README.
 - **What each input passes to your function**, in one table in the usage guide.
 - **Which public hosts an app's page needs** (#455). The deployment guide
   lists them (jsdelivr for the theme CSS, the Iconify API for icons, Google
