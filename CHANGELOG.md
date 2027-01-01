@@ -22,6 +22,10 @@
 - **An `update_live` app no longer shows one visitor's result to the next** (#510).
   A new visitor with a required input still empty saw the last result anyone
   got; they now see the empty starting page.
+- **An emptied number field is `None`, or its default** (#513). Clearing a
+  number input sent `""` to the function, so `Optional[int]` parameters got a
+  string and a required one skipped the "is required" message. It now gets the
+  parameter's default, or `None` when there is none.
 - **An agent's change shows in every open tab** (#506). It reached only the
   first tab to ask, and with no tab open it waited for the next visitor, who
   found the agent's inputs and result in their form. A page opened later now
