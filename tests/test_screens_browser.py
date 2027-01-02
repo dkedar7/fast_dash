@@ -27,6 +27,10 @@ def _field(name, prop="value"):
     return (By.CSS_SELECTOR, """[id='{"name":"%s","prop":"%s","role":"dyn-input"}']""" % (name, prop))
 
 
+def _slot(letter):
+    return """[id='{"role":"dyn-slot","slot":"%s"}']""" % letter
+
+
 def test_an_agent_builds_and_refreshes_an_open_page(dash_duo):
     example, script = _load("app"), _load("agent")
     driver = dash_duo.driver
@@ -37,6 +41,15 @@ def test_an_agent_builds_and_refreshes_an_open_page(dash_duo):
 
     def text(css):
         return driver.find_element(By.CSS_SELECTOR, css).text
+
+    def box(slot):
+        """Where an output's card is: left, top, width and height in pixels."""
+        rect = driver.find_element(By.CSS_SELECTOR, _slot(slot)).rect
+        return rect["x"], rect["y"], rect["width"], rect["height"]
+
+    def fits():
+        return driver.execute_script(
+            "return document.documentElement.scrollWidth <= window.innerWidth")
 
     def picture(name):
         wait.until(lambda d: dash_duo._wait_for_callbacks())
@@ -50,6 +63,9 @@ def test_an_agent_builds_and_refreshes_an_open_page(dash_duo):
     dash_duo.start_server(example.app.app)
     wait.until(lambda d: text("#dyn-screen-title") == "Sales trend")
     assert driver.find_elements(*_field("weekly_average", "checked"))
+    (ax, ay, aw, ah), (bx, by, bw, _), (cx, cy, cw, _) = box("A"), box("B"), box("C")
+    assert ax == bx == cx and ay < by < cy and aw == bw == cw > 800      # one per row
+    assert ah >= 360 and fits()
     picture("1-before-the-agent")
 
     with connect(dash_duo.server_url + "/mcp") as agent:
@@ -60,6 +76,13 @@ def test_an_agent_builds_and_refreshes_an_open_page(dash_duo):
         assert agent.invoke(inputs={"drink": "Tea"})["ok"]
         wait.until(lambda d: "cups of tea in 14 days" in text("#dyn-outputs"))
         wait.until(lambda d: d.find_elements(By.CSS_SELECTOR, "#dyn-outputs .js-plotly-plot"))
+
+        (ax, ay, aw, ah), (bx, by, bw, _), (cx, cy, cw, _) = box("A"), box("B"), box("C")
+        assert ay == by and bx > ax + aw and 1.8 < aw / bw < 2.3             # AAB
+        assert cy >= ay + ah and cx == ax and abs(cw - (bx + bw - ax)) < 2   # CCC
+        plot = driver.find_element(By.CSS_SELECTOR, "#dyn-outputs .js-plotly-plot .main-svg").rect
+        assert ax <= plot["x"] and plot["x"] + plot["width"] <= ax + aw + 1
+        assert plot["height"] > 300 and fits()
 
         # 2. A person types a note. The agent can read it.
         note = driver.find_element(*_field("note"))
@@ -79,9 +102,12 @@ def test_an_agent_builds_and_refreshes_an_open_page(dash_duo):
         # The results stayed on the page: it is the very same chart, moved.
         assert driver.find_element(By.CSS_SELECTOR, "#dyn-outputs .js-plotly-plot") == chart
         assert "cups of tea in 14 days" in text("#dyn-outputs")
-        table = driver.find_element(
-            By.CSS_SELECTOR, """[id='{"role":"dyn-slot","slot":"B"}']""")
+        table = driver.find_element(By.CSS_SELECTOR, _slot("B"))
         assert not table.is_displayed()
+
+        assert box("C")[1] < box("A")[1] and box("A")[2] > 800               # C over A
+        wait.until(lambda d: d.find_element(
+            By.CSS_SELECTOR, "#dyn-outputs .js-plotly-plot .main-svg").rect["width"] > 750)
 
         # 4. The person presses Run, and their note is used.
         note = driver.find_element(*_field("note"))
@@ -101,3 +127,12 @@ def test_an_agent_builds_and_refreshes_an_open_page(dash_duo):
         assert agent.invoke()["ok"]
         wait.until(lambda d: "Coffee sold the most" in text("#dyn-outputs"))
         picture("4-another-function")
+
+        # 6. On a narrow window everything stacks and nothing is cut off.
+        assert agent.set_screen(layout="AB")["ok"]
+        wait.until(lambda d: box("A")[1] == box("B")[1])
+        driver.set_window_size(600, 900)
+        wait.until(lambda d: box("B")[1] >= box("A")[1] + box("A")[3])
+        assert box("A")[0] == box("B")[0] and fits()
+        picture("5-narrow-window")
+        assert not [e for e in dash_duo.get_logs() or [] if e["level"] == "SEVERE"]

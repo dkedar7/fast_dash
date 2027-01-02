@@ -698,6 +698,17 @@ def _grid_style(layout) -> dict:
     }
 
 
+# On a narrow screen the form and the outputs stack, whatever the layout.
+_PHONE_CSS = """
+<style>
+@media (max-width: 48em) {
+  .fd-screen-form { flex-basis: 100% !important; }
+  .fd-screen-grid { display: flex !important; flex-direction: column; }
+}
+</style>
+"""
+
+
 def _slot_style(letter, layout) -> dict:
     if letter not in layout:
         return {"display": "none"}
@@ -1049,10 +1060,14 @@ class Screens:
                             ],
                             gap="md",
                         ),
+                        className="fd-screen-form",
                         style={"flex": "0 1 320px", "minWidth": 260},
                     ),
-                    html.Div(self._slots(screen), id="dyn-outputs", className="fd-screen-grid",
-                             style=_grid_style(screen.layout)),
+                    html.Div(
+                        html.Div(self._slots(screen), id="dyn-outputs",
+                                 className="fd-screen-grid", style=_grid_style(screen.layout)),
+                        style={"flex": "1 1 480px", "minWidth": 0},
+                    ),
                 ],
                 className="fd-screen",
                 style={"display": "flex", "flexWrap": "wrap", "gap": 24, "padding": 16,
@@ -1080,6 +1095,7 @@ class Screens:
     def register(self, app) -> None:
         """Wire the page: refresh, mirror, drains and Run."""
         self.bind(app)
+        app.index_string = app.index_string.replace("{%css%}", "{%css%}" + _PHONE_CSS, 1)
         state = self.state
         props = sorted({"value", "checked", "contents", "date"} | {
             c.component_property for f in self.offered.values() for c in f.components.values()})
