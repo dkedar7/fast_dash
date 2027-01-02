@@ -1,4 +1,17 @@
-# Release 0.7.54
+# Release
+
+## Unreleased
+
+### Added
+- **A Stop button for a run that `yield`s** (#507). While such a callback runs,
+  Run turns into Stop. Pressing it ends the function at its next `yield`, so
+  its `finally` blocks run, the last partial output stays on the page, and a
+  "Stopped" notice says so. Closing or leaving the tab stops the run the same
+  way, where it used to carry on to the end on the server. Each browser tab
+  stops only its own run. A callback that returns a plain value can't be
+  interrupted and gets no Stop button. Single-function apps only for now, on
+  Flask and FastAPI. Thanks to Vaibhav Lalwani (@vaibhav4046) for the work
+  (#528).
 
 ## 0.7.54 (2027-01-01)
 
