@@ -13,6 +13,14 @@
   Flask and FastAPI. Thanks to Vaibhav Lalwani (@vaibhav4046) for the work
   (#528).
 
+### Fixed
+- **A `set_form` slider with no `value` starts at its `min`** (#529), as a
+  `range(...)` slider does in `FastDash`. It used to open at 10 whatever its
+  range, so an untouched Run passed 10, even below the slider's own minimum,
+  while an agent's `invoke` of the same form passed `None`. The page,
+  `describe_app` and `invoke` now agree on the start value. A `ColorInput`
+  with no value had the same disagreement and is fixed the same way.
+
 ## 0.7.54 (2027-01-01)
 
 ### Added

@@ -40,6 +40,7 @@ starting, so two people don't do the same work.
    Gradio is the better choice.
 2. **A Stop button for long runs.** A `yield`ing function should stop when
    someone presses Stop or closes the tab, as it already does for an agent (#507).
+   Merged for single-function apps (#528); tabs, steps and `DynamicDash` are left.
 3. **Show the app inside an AI chat.** An agent can drive an app over MCP, but
    the person has to open a browser to see it. The MCP Apps extension lets a
    tool show a page in the chat, and Claude, ChatGPT, VS Code and Goose support
