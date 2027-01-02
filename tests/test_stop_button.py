@@ -5,7 +5,7 @@ that decide them: which apps can be stopped, that the Stop button is built only
 for those, and that the tab-close beacon reaches the run's flag.
 """
 
-import time
+import pytest
 
 from fast_dash import FastDash
 from fast_dash.utils import _make_input_groups
@@ -53,20 +53,88 @@ def test_the_stop_button_is_built_only_for_a_stoppable_app():
     assert "stop_inputs" not in _ids(_make_input_groups(inputs, False, can_stop=False))
 
 
-def test_the_tab_close_beacon_stops_the_run():
+def test_the_tab_close_beacon_stops_that_tabs_run():
     app = FastDash(_job)
-    app._mount_stop_beacon()
+    flag = app._begin_stoppable_run("tab-a")
 
     client = app.app.server.test_client()
-    response = client.post("/_fast_dash/stop")
+    response = client.post("/_fast_dash/stop/tab-a")
 
     assert response.status_code == 204
-    assert app._run_stop.is_set()
+    assert flag.is_set()
 
 
-def test_the_flag_starts_clear_for_each_run():
+def test_one_visitor_cannot_stop_another_visitors_run():
+    # The app object is shared by everyone who has the page open.
     app = FastDash(_job)
-    app._run_stop.set()
-    app._run_stop.clear()
+    mine = app._begin_stoppable_run("tab-a")
+    theirs = app._begin_stoppable_run("tab-b")
 
-    assert app._run_stop.is_set() is False
+    app._request_stop("tab-b")
+    app.app.server.test_client().post("/_fast_dash/stop/tab-b")
+
+    assert theirs.is_set()
+    assert not mine.is_set()
+
+
+def test_a_tab_with_no_run_in_progress_is_ignored():
+    app = FastDash(_job)
+
+    assert app._request_stop("tab-a") is False
+    assert app._request_stop(None) is False
+    response = app.app.server.test_client().post("/_fast_dash/stop/tab-a")
+
+    assert response.status_code == 204
+    assert app._stop_flags == {}
+
+
+def test_a_stop_does_not_carry_over_to_the_tabs_next_run():
+    app = FastDash(_job)
+    first = app._begin_stoppable_run("tab-a")
+    app._request_stop("tab-a")
+    app._end_stoppable_run("tab-a", first)
+
+    second = app._begin_stoppable_run("tab-a")
+
+    assert first.is_set()
+    assert not second.is_set()
+    app._end_stoppable_run("tab-a", second)
+    assert app._stop_flags == {}
+
+
+def test_a_plain_callback_has_no_stop_flag_or_route():
+    app = FastDash(_plain)
+
+    assert app._begin_stoppable_run("tab-a") is None
+    response = app.app.server.test_client().post("/_fast_dash/stop/tab-a")
+    assert response.status_code in (404, 405)
+
+
+def test_the_beacon_follows_a_url_prefix():
+    app = FastDash(_job, url_base_pathname="/tools/job/")
+    flag = app._begin_stoppable_run("tab-a")
+
+    response = app.app.server.test_client().post("/tools/job/_fast_dash/stop/tab-a")
+
+    assert response.status_code == 204
+    assert flag.is_set()
+    assert app._stop_beacon_path(requests=True) == "/tools/job/_fast_dash/stop/"
+
+
+def test_the_beacon_works_on_fastapi():
+    pytest.importorskip("fastapi")
+    testclient = pytest.importorskip("starlette.testclient")
+    try:
+        app = FastDash(_job, backend="fastapi")
+    except Exception as exc:                  # an older Dash without ASGI
+        pytest.skip(f"no ASGI backend here: {exc}")
+    flag = app._begin_stoppable_run("tab-a")
+
+    try:
+        client = testclient.TestClient(app.app.server)
+    except Exception as exc:                  # TestClient needs httpx
+        pytest.skip(f"no test client here: {exc}")
+    response = client.post("/_fast_dash/stop/tab-a")
+
+    assert response.status_code == 204
+    assert flag.is_set()

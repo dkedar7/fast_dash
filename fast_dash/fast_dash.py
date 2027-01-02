@@ -823,8 +823,11 @@ class FastDash(ChatAppMixin):
         self.branding = branding
         self.stream = stream
         # Stop for a `yield`ing callback (#507). Defaults here so every mode has
-        # them; a single-function app sets `_can_stop` from its callback.
-        self._run_stop = threading.Event()
+        # them; a single-function app sets `_can_stop` from its callback. Each
+        # browser tab has its own flag, kept only while that tab's run lasts,
+        # so one visitor's Stop (or closed tab) never ends another's run.
+        self._stop_flags = {}
+        self._stop_flags_lock = threading.Lock()
         self._can_stop = False
         self.about = about
         # Normalized once, so the stylesheet and the light/dark detection agree;
@@ -983,10 +986,6 @@ class FastDash(ChatAppMixin):
         # and a chat sidecar's run_app, so a stateful callback is never entered
         # by two threads at once.
         self._host_callback_lock = threading.Lock()
-        # Runs are serialized by the lock above, so one Stop flag per app is
-        # enough: the button sets it and `_drain_generator` closes the generator
-        # at its next yield (#507).
-
         # A callback that yields can be stopped mid-run (#507); one that
         # returns a plain value cannot be interrupted and gets no Stop button.
         self._can_stop = inspect.isgeneratorfunction(callback_fn) or (
@@ -1646,8 +1645,6 @@ class FastDash(ChatAppMixin):
 
             warn_if_exposed(self.run_kwargs)
 
-        self._mount_stop_beacon()
-
         if self._backend:
             self._run_asgi()
             return
@@ -1656,26 +1653,84 @@ class FastDash(ChatAppMixin):
             jupyter_mode=self.mode, **self.run_kwargs
         )
 
+    def _stop_beacon_path(self, requests=False):
+        """Where a closing tab posts its id; honours a URL prefix."""
+        config = self.app.config
+        prefix = (config.requests_pathname_prefix if requests
+                  else config.routes_pathname_prefix) or "/"
+        return prefix.rstrip("/") + "/_fast_dash/stop/"
+
+    def _begin_stoppable_run(self, page):
+        """Give this tab's run a flag Stop can set; ``None`` if it has none."""
+        if not self._can_stop or not isinstance(page, str) or not page:
+            return None
+        flag = threading.Event()
+        with self._stop_flags_lock:
+            self._stop_flags[page] = flag
+        return flag
+
+    def _end_stoppable_run(self, page, flag):
+        if flag is None:
+            return
+        with self._stop_flags_lock:
+            if self._stop_flags.get(page) is flag:
+                del self._stop_flags[page]
+
+    def _request_stop(self, page):
+        """Ask the run started from tab ``page`` to stop at its next yield.
+
+        A tab with no run in progress is ignored, so a stale click or a
+        visitor who only looked at the page changes nothing.
+        """
+        if not isinstance(page, str):
+            return False
+        with self._stop_flags_lock:
+            flag = self._stop_flags.get(page)
+        if flag is None:
+            return False
+        flag.set()
+        return True
+
     def _mount_stop_beacon(self):
         """Accept the tab-close beacon that stops a run (#507).
 
-        The page posts to this route from ``beforeunload``, so a closed tab ends
-        the run the way the Stop button does. Only a ``yield``ing app needs it;
-        the ASGI servers do not expose a plain ``route`` here, so that path
-        keeps the button and skips the beacon.
+        The page posts its own id to this route when it is closed or left, so
+        that ends its run the way the Stop button does. Only a ``yield``ing app
+        needs it. The id travels in the path, so the handler is the same plain
+        function on Flask, Quart and FastAPI.
         """
         if not self._can_stop or getattr(self, "_stop_beacon_mounted", False):
             return
+        path = self._stop_beacon_path()
+        server = self.app.server
         try:
-            server = self.app.server
+            if hasattr(server, "add_api_route"):          # FastAPI
+                from starlette.responses import Response
 
-            @server.route("/_fast_dash/stop", methods=["POST"])
-            def _fd_stop_beacon():
-                self._run_stop.set()
-                return "", 204
+                def _fd_stop_beacon(page: str):
+                    self._request_stop(page)
+                    return Response(status_code=204)
 
+                server.add_api_route(
+                    path + "{page}", _fd_stop_beacon, methods=["POST"],
+                    include_in_schema=False,
+                )
+                # Dash's catch-all page route is already registered and would
+                # answer first; routes match in order.
+                routes = server.router.routes
+                routes.insert(0, routes.pop())
+            else:                                         # Flask, Quart
+                def _fd_stop_beacon(page):
+                    self._request_stop(page)
+                    return "", 204
+
+                server.add_url_rule(
+                    path + "<page>", "_fd_stop_beacon", _fd_stop_beacon,
+                    methods=["POST"],
+                )
             self._stop_beacon_mounted = True
-        except Exception:                     # noqa: BLE001 - ASGI or another server
+        except Exception:                     # noqa: BLE001 - an unknown server
+            # The Stop button still works; only the tab-close signal is lost.
             pass
 
     def _run_asgi(self):
@@ -2309,28 +2364,38 @@ class FastDash(ChatAppMixin):
             @self.app.callback(
                 Output("stop_ack", "children"),
                 Input("stop_inputs", "n_clicks"),
+                State("stop_ack", "title"),
                 prevent_initial_call=True,
             )
-            def _stop_run(n_clicks):
-                self._run_stop.set()
+            def _stop_run(n_clicks, page):
+                self._request_stop(page)
                 return ""
 
-            # Closing the tab stops the run the same way (#507): the browser
-            # posts to the beacon route below from `beforeunload`. Registered
-            # once per page, on the first render.
+            # Mounted here, not in run(), so an app served through
+            # `app.server` by gunicorn or uvicorn has it too.
+            self._mount_stop_beacon()
+
+            # Each tab names itself once, on its first render; the Run and
+            # Stop callbacks read that id, so Stop reaches only this tab's run.
+            # Closing or leaving the tab stops its run the same way (#507): the
+            # browser posts the id to the beacon route from `pagehide`.
             self.app.clientside_callback(
                 """
                 function(n) {
-                    if (window.__fdStopBeacon) {
-                        return window.dash_clientside.no_update;
+                    if (!window.__fdPage) {
+                        window.__fdPage = (window.crypto && crypto.randomUUID)
+                            ? crypto.randomUUID()
+                            : 'p' + Date.now().toString(36)
+                              + Math.random().toString(36).slice(2);
+                        window.addEventListener('pagehide', function() {
+                            try {
+                                navigator.sendBeacon(%s + window.__fdPage);
+                            } catch (e) {}
+                        });
                     }
-                    window.__fdStopBeacon = true;
-                    window.addEventListener('beforeunload', function() {
-                        try { navigator.sendBeacon('/_fast_dash/stop'); } catch (e) {}
-                    });
-                    return window.dash_clientside.no_update;
+                    return window.__fdPage;
                 }
-                """,
+                """ % json.dumps(self._stop_beacon_path(requests=True)),
                 Output("stop_ack", "title"),
                 Input("submit_inputs", "n_clicks"),
                 prevent_initial_call=False,
@@ -2377,11 +2442,16 @@ class FastDash(ChatAppMixin):
                 # agent actually re-mosaiced (otherwise leave the live tree be).
                 [State("fd-layout-dirty", "data")]
                 if _run_reset_server else []
+            )
+            + (
+                # This tab's id, so its Stop button reaches this run (#507).
+                [State("stop_ack", "title")] if self._can_stop else []
             ),
             **_proc_cb_kwargs,
         )
         def process_input(*args):
-            # The arg order is: inputs..., reset_n, submit_n, [socketId], [sid].
+            # The arg order is: inputs..., reset_n, submit_n, [socketId], [sid],
+            # [dirty], [page].
             # Index from the FRONT (unambiguous) rather than the tail, which
             # varies with the optional states. _transform_inputs zips against the
             # input tags, so trailing args beyond the inputs are ignored anyway.
@@ -2399,6 +2469,7 @@ class FastDash(ChatAppMixin):
             _socket_id = _tail.pop(0) if (_has_socket and _tail) else None
             _sid = _tail.pop(0) if (_has_sid and _tail) else None
             _layout_dirty = _tail.pop(0) if (_has_dirty and _tail) else None
+            _page = _tail.pop(0) if (self._can_stop and _tail) else None
 
             # A submit_inputs / reset_inputs trigger is only GENUINE when its
             # n_clicks is truthy (a real click is >= 1). A remount re-fire --
@@ -2483,16 +2554,20 @@ class FastDash(ChatAppMixin):
                         )
                     # Serialize against a chat sidecar's run_app (A4): never run
                     # the host callback from two threads at once.
-                    self._run_stop.clear()
+                    # Registered before waiting for the lock, so a Stop
+                    # pressed while this run is still queued ends it too.
+                    _stop_flag = self._begin_stoppable_run(_page)
                     with self._host_callback_lock:
-                        with StreamContext(stream_handler_func):
-                            output_state = _drain_generator(
-                                _call_callback_with_values(self.callback_fn, inputs),
-                                push=self._stream_push(stream_handler_func),
-                                stop=self._run_stop.is_set if self._can_stop else None,
-                            )
-                        stopped = self._run_stop.is_set()
-                        if stopped:
+                        try:
+                            with StreamContext(stream_handler_func):
+                                output_state = _drain_generator(
+                                    _call_callback_with_values(self.callback_fn, inputs),
+                                    push=self._stream_push(stream_handler_func),
+                                    stop=_stop_flag.is_set if _stop_flag else None,
+                                )
+                        finally:
+                            self._end_stoppable_run(_page, _stop_flag)
+                        if _stop_flag is not None and _stop_flag.is_set():
                             default_notification = _stopped_notification()
 
                         output_state = (list(output_state) if isinstance(output_state, tuple)

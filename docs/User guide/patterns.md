@@ -432,6 +432,12 @@ def slow_count(n: int = 3) -> str:
         yield out
 ```
 
+While a function that `yield`s is running, the Run button turns into **Stop**.
+Pressing it ends the function at its next `yield`: its `finally` blocks run and
+the last value it yielded stays on the page. Closing the tab stops the run the
+same way. A function that `return`s can't be interrupted, so it has no Stop
+button; `yield` between steps if a run is long enough to want one.
+
 To push from a regular function instead, call `update(name, value)` and
 `return` the final value. `name` is the returned variable's name; the
 `output_`-prefixed id (`"output_text"`) works too.
