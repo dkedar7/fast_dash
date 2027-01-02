@@ -1,3 +1,14 @@
+# Unreleased
+
+### Added
+- **Screens an agent builds from type hints.** Offer typed functions with
+  `DynamicDash(functions=[...], mcp_server=True)`, and a connected agent can show
+  any of them, narrow, hide or reorder its inputs, and arrange its outputs with
+  the new `set_screen` tool. It sends a function signature as text, which is read
+  and never run. Open pages change within about 500 ms and keep what a person
+  typed, and the agent can read it. `examples/agent_screens` has an app and a
+  scripted agent.
+
 # Release 0.7.54
 
 ## 0.7.54 (2027-01-01)

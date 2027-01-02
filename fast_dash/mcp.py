@@ -15,6 +15,7 @@ What an agent sees
     - ``set_input(component_id, value)`` / ``set_inputs({...})``
     - ``invoke(inputs=None)`` — run the callback with the current input mirror
     - ``set_form(specs)`` — DynamicDash only
+    - ``set_screen(function, signature, layout)`` — ``DynamicDash(functions=...)``
     - ``get_invocation(index)`` — full kwargs+result from history
     - ``list_component_types()``
 
@@ -2523,14 +2524,24 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
 
     # ----- fast_dash value-add tools (stateful: drive the live app) --------- #
 
-    def _contract_index(snapshot):
+    screens = getattr(fd, "_screens", None)
+
+    def _live():
+        """The app to read and run: ``fd``, or the screen it shows right now.
+
+        With ``DynamicDash(functions=...)`` an agent can change the screen while
+        another call runs, so each tool takes the screen once and stays on it.
+        """
+        return fd if screens is None else screens.current
+
+    def _contract_index(app, snapshot):
         """{id: entry} for whichever contract this app has (static or set_form).
 
         Keying the guards off this instead of ``_enumerate_inputs`` is what lets
         a DynamicDash form -- which has no static inputs at all -- be validated
         against the specs the agent itself declared (#144).
         """
-        return {e["id"]: e for e in _input_contract(fd, snapshot, state)}
+        return {e["id"]: e for e in _input_contract(app, snapshot, state)}
 
     def _echo(entries, cid, value):
         """The value to report back: masked for a PasswordInput (#151)."""
@@ -2543,9 +2554,10 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
 
         Browser update lands within ~500ms (Dash ``Interval`` drain).
         """
+        app = _live()
         snapshot = dict(state.inputs)
-        entries = _contract_index(snapshot)
-        if not entries and _is_dynamic(fd):
+        entries = _contract_index(app, snapshot)
+        if not entries and _is_dynamic(app):
             return {"ok": False, "error": _NO_FORM}
         if entries and component_id not in entries:
             return {
@@ -2553,7 +2565,7 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
                 "error": f"Unknown input id {component_id!r}",
                 "known_ids": sorted(entries),
             }
-        bad = _option_error(fd, component_id, value, snapshot, state)
+        bad = _option_error(app, component_id, value, snapshot, state)
         if bad:
             return {"ok": False, "error": bad, "id": component_id}
         state.inputs[component_id] = value
@@ -2562,8 +2574,8 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         state.add_notice("An agent set " + _notice_assignments([(component_id, echoed)]))
         # Changing a depends_on parent re-runs its child (#279) and drops a
         # child value its new options no longer hold (#191).
-        updated = _rerun_dependents(fd, state, {component_id})
-        cleared = _clear_stale_dependents(fd, state)
+        updated = _rerun_dependents(app, state, {component_id})
+        cleared = _clear_stale_dependents(app, state)
         out = {"ok": True, "id": component_id, "value": echoed}
         if updated:
             out["updated"] = updated
@@ -2581,9 +2593,10 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         ``ok`` is false, ``applied`` is empty and ``errors`` names each bad key.
         An unknown key also returns ``known_ids``, the ids the app accepts.
         """
+        app = _live()
         snapshot = dict(state.inputs)
-        entries = _contract_index(snapshot)
-        if not entries and _is_dynamic(fd) and inputs:
+        entries = _contract_index(app, snapshot)
+        if not entries and _is_dynamic(app) and inputs:
             return {"ok": False, "error": _NO_FORM, "applied": {}, "errors": {}}
         staged, errors = {}, {}
         # Validate everything against a snapshot first, in order, so a child is
@@ -2594,7 +2607,7 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
             if entries and k not in entries:
                 errors[k] = "unknown id"
                 continue
-            bad = _option_error(fd, k, v, snapshot, state)
+            bad = _option_error(app, k, v, snapshot, state)
             if bad:
                 errors[k] = bad
                 continue
@@ -2613,8 +2626,8 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
             applied[k] = _echo(entries, k, v)
         if applied:
             state.add_notice("An agent set " + _notice_assignments(applied.items()))
-        updated = _rerun_dependents(fd, state, set(applied))   # #279
-        cleared = _clear_stale_dependents(fd, state)          # #191
+        updated = _rerun_dependents(app, state, set(applied))   # #279
+        cleared = _clear_stale_dependents(app, state)          # #191
         out = {"ok": not errors, "applied": applied, "errors": errors}
         if updated:
             out["updated"] = updated
@@ -2630,7 +2643,8 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         Pass ``inputs`` to set values and run in a single call (atomic
         validation: a bad key rejects without mutating the mirror).
         """
-        if getattr(fd, "is_multi", False) or getattr(fd, "is_steps", False):
+        app = _live()
+        if getattr(app, "is_multi", False) or getattr(app, "is_steps", False):
             return {
                 "ok": False,
                 "error": "invoke not supported in multi-function/steps mode",
@@ -2638,8 +2652,8 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
 
         if inputs:
             snapshot = dict(state.inputs)
-            entries = _contract_index(snapshot)
-            if not entries and _is_dynamic(fd):
+            entries = _contract_index(app, snapshot)
+            if not entries and _is_dynamic(app):
                 return {"ok": False, "error": _NO_FORM}
             if entries:
                 unknown = sorted(k for k in inputs if k not in entries)
@@ -2653,7 +2667,7 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
             # bad value rejects the whole call without touching the mirror).
             option_errors = {}
             for k, v in inputs.items():
-                bad = _option_error(fd, k, v, snapshot, state)
+                bad = _option_error(app, k, v, snapshot, state)
                 if bad:
                     option_errors[k] = bad
                 else:
@@ -2663,22 +2677,22 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
             for k, v in inputs.items():
                 state.inputs[k] = v
                 state.pending_inputs[k] = v
-            _rerun_dependents(fd, state, set(inputs))         # #279
-            _clear_stale_dependents(fd, state)                # #191
+            _rerun_dependents(app, state, set(inputs))         # #279
+            _clear_stale_dependents(app, state)                # #191
 
         kwargs = {}
         snapshot = dict(state.inputs)
-        descriptors = _enumerate_inputs(fd)
+        descriptors = _enumerate_inputs(app)
         if descriptors:
             for d in descriptors:
                 cid = d["id"]
-                param = _param_name_from_id(cid, fd.callback_fn)
+                param = _param_name_from_id(cid, app.callback_fn)
                 if cid in snapshot:
                     kwargs[param] = snapshot[cid]
                 elif param in snapshot:
                     kwargs[param] = snapshot[param]
-        elif _is_dynamic(fd):
-            kwargs = _dynamic_kwargs(fd, snapshot, state)       # #199 / #220
+        elif _is_dynamic(app):
+            kwargs = _dynamic_kwargs(app, snapshot, state)       # #199 / #220
         else:
             kwargs = dict(snapshot)
 
@@ -2688,9 +2702,9 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         # key is present -- None counts as missing unless the hint allows it,
         # the same check the UI's Run applies (#463).
         missing = [
-            e["id"] for e in _input_contract(fd, snapshot, state)
+            e["id"] for e in _input_contract(app, snapshot, state)
             if e.get("required")
-            and _missing_value(fd, kwargs, _param_name_from_id(e["id"], fd.callback_fn))
+            and _missing_value(app, kwargs, _param_name_from_id(e["id"], app.callback_fn))
         ]
         if missing:
             return {"ok": False, "error": f"missing required input(s): {missing}",
@@ -2698,11 +2712,11 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
 
         # Same coercion the UI path applies, so an agent-driven run and a human
         # Run hand the callback identical argument types (#186).
-        kwargs = _coerce_for_callback(fd, kwargs)
+        kwargs = _coerce_for_callback(app, kwargs)
 
         # Secrets go into the callback but never come back out — not in the
         # error echo, and not in the history a later get_invocation reads (#151).
-        entries = _contract_index(snapshot)
+        entries = _contract_index(app, snapshot)
 
         # Announced before the run, so a human watching a long run knows the
         # agent started it (#377). Values are masked like every echo.
@@ -2726,16 +2740,16 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         t0 = time.time()
         try:
             from fast_dash.utils import _call_callback_with_kwargs, _drain_generator
-            result = _call_callback_with_kwargs(fd.callback_fn, kwargs)
+            result = _call_callback_with_kwargs(app.callback_fn, kwargs)
             progress = _PROGRESS.get()
             if progress is not None and (inspect.isgenerator(result) or inspect.isasyncgen(result)):
                 # The caller asked for progress: each yielded frame goes out as
                 # a notification while the run goes on (#371).
-                frame_secrets = _secret_values(fd, state)
+                frame_secrets = _secret_values(app, state)
 
                 def _push(frame):
                     try:
-                        progress(_progress_message(fd, frame, frame_secrets))
+                        progress(_progress_message(app, frame, frame_secrets))
                     except Exception:  # noqa: BLE001 - progress never breaks a run
                         pass
 
@@ -2765,14 +2779,14 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
 
         # Split exactly as this app's UI does: a static app fans out a tuple only
         # (a list is one value), DynamicDash fans out a list too (#237).
-        split = isinstance(result, tuple) or (_is_dynamic(fd) and isinstance(result, list))
+        split = isinstance(result, tuple) or (_is_dynamic(app) and isinstance(result, list))
         result_list = list(result) if split else [result]
-        n_out = len(_enumerate_outputs(fd))
-        if not _is_dynamic(fd) and n_out and len(result_list) != n_out:
+        n_out = len(_enumerate_outputs(app))
+        if not _is_dynamic(app) and n_out and len(result_list) != n_out:
             from fast_dash.utils import _check_return_arity
             try:
                 _check_return_arity(result_list, n_out,
-                                    getattr(fd.callback_fn, "__name__", "callback"))
+                                    getattr(app.callback_fn, "__name__", "callback"))
             except ValueError as e:
                 state.add_notice("The agent's run failed (ValueError)")
                 return {"ok": False, "error": f"ValueError: {e}",
@@ -2781,11 +2795,14 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         # hand the credential back in the clear -- the output axis of the #151
         # leak. The live browser still receives the real value; only what goes
         # back over /mcp is scrubbed (#194).
-        secrets = _secret_values(fd, state)
+        secrets = _secret_values(app, state)
         out_summary, raw = {}, {}
-        for d, val in zip(_enumerate_outputs(fd), result_list):
-            state.outputs[d["id"]] = val
-            state.pending_outputs[d["id"]] = val
+        # The page may have moved to another function while this one ran.
+        on_page = screens is None or screens.current.offered is app.offered
+        for d, val in zip(_enumerate_outputs(app), result_list):
+            if on_page:
+                state.outputs[d["id"]] = val
+                state.pending_outputs[d["id"]] = val
             raw[d["id"]] = val
             # History keeps the compact summary; the agent gets the value (#261).
             out_summary[d["id"]] = _scrub_secrets(_summarize_for_history(val), secrets)
@@ -2810,12 +2827,48 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
             "outputs": out_full,
             "history_index": idx,
         }
+        if not on_page:
+            out["shown"] = False            # another function is on the page now
         if redacted:
             # These outputs had a secret's value masked out of them (#380).
             out["redacted"] = redacted
         return out
 
-    @mcp_enabled(name="set_form", expose_docstring=True)
+    def form_tool(*, name, **kwargs):
+        """A tool for spec-built forms; an app with ``functions=`` has set_screen."""
+        return mcp_enabled(name=name, **kwargs) if screens is None else (lambda fn: fn)
+
+    if screens is not None:
+        @mcp_enabled(name="set_screen", expose_docstring=True)
+        @_structured_errors
+        def set_screen(function: str = None, signature: str = None, layout: str = None,
+                       labels: dict = None, title: str = None) -> dict:
+            """Build or refresh what the page shows, from type hints.
+
+            Call describe_app() first: "functions" lists what this app offers,
+            each with a "signature" you can edit and send back. Leave an argument
+            out to keep that part of the screen as it is.
+
+            - function: which offered function to show.
+            - signature: its inputs as a Python signature, as text, e.g.
+              "(city: Literal['Oslo', 'Lima'], days: Annotated[int, range(1, 15)] = 7)".
+              Each hint becomes an input, in this order. Leave out an optional
+              input to hide it; write a name alone to keep the app's own hint. A
+              hint can be narrowed (fewer options, a shorter range), not widened.
+              The text is read, never run, so send no function body.
+            - layout: where the outputs go, as rows of output letters: "AB" is
+              side by side, "AAB\nCCC" puts C below on the full width. A letter
+              left out hides that output.
+            - labels: {input or output id: label to show}.
+            - title: the heading.
+
+            Open pages change within about 500ms. A value someone already chose
+            stays if the new hint allows it ("kept_values"); set_inputs changes
+            it. Nothing changes when "ok" is false. Then call invoke() to run it.
+            """
+            return screens.set_screen(function, signature, layout, labels, title)
+
+    @form_tool(name="set_form", expose_docstring=True)
     @_structured_errors
     def set_form(specs: _SpecList) -> dict:
         """Replace the form on a DynamicDash app with a new spec list.
@@ -2905,10 +2958,11 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
                 "available": list(state.full_history.keys()),
             }
         entry = state.full_history[index]
+        app = _live()
         # History is written already scrubbed; scrub again on the way out so a
         # secret can't survive in an entry written by some other path, and so a
         # value that became secret after the fact is still masked (#194).
-        secrets = _secret_values(fd, state)
+        secrets = _secret_values(app, state)
         raw = entry.get("_full_outputs") or {}
         # The run's full outputs, as invoke returned them (#261).
         outputs, redacted = _scrub_outputs(
@@ -2926,7 +2980,7 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
             out["redacted"] = redacted                          # #380
         return out
 
-    @mcp_enabled(name="list_component_types", expose_docstring=True)
+    @form_tool(name="list_component_types", expose_docstring=True)
     @_structured_errors
     def list_component_types(component_type: str = None) -> dict:
         """List the legal ``type`` values for a DynamicDash UI spec, and their props.
@@ -2977,22 +3031,27 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
         ``get_dash_component`` reflects the browser, not the agent's mirror, so
         neither shows agent-set values headlessly.)
 
+        An app that offers several functions also has ``functions`` (each
+        one's name, signature and doc) and ``screen`` (the function, signature
+        and layout on the page now); change it with ``set_screen``.
+
         On a DynamicDash app with no form yet, ``inputs`` is empty and
         ``next_step`` says to call ``set_form``; ``placeholder`` carries any
         hint the app shows people in place of the form.
         """
+        app = _live()
         snapshot = dict(state.inputs)
         # The same contract the validators enforce — static signature, or the
         # form an agent built with set_form (#144).
-        inputs = _input_contract(fd, snapshot, state)
-        no_form = not inputs and _is_dynamic(fd)
+        inputs = _input_contract(app, snapshot, state)
+        no_form = not inputs and _is_dynamic(app)
         seen = {e["id"] for e in inputs}
         # Any extra mirror keys not in the contract (defensive; also the only
         # thing to report on a DynamicDash app with no form built yet). These
         # have no contract entry to carry a "secret" flag, so consult the
         # persistent secret list directly — a value that fell out of the contract
         # must not fall out of the mask with it.
-        secrets = _secret_ids(fd, state)
+        secrets = _secret_ids(app, state)
         for k, v in snapshot.items():
             if k not in seen:
                 entry = {"id": k, "secret": k in secrets}
@@ -3000,13 +3059,18 @@ def enable_mcp(fd, *, mcp_path: str = "mcp") -> None:
                 inputs.append(entry)
 
         out = {
-            "title": getattr(fd, "title", None) or "",
-            "doc": (getattr(fd.callback_fn, "__doc__", "") or "").strip(),
+            "title": getattr(app, "title", None) or "",
+            "doc": (getattr(app.callback_fn, "__doc__", "") or "").strip(),
             "inputs": inputs,
             # What a run produces — discoverable without side-effectingly
             # calling invoke() to find out (#152).
-            "outputs": _describe_outputs(fd, state),
+            "outputs": _describe_outputs(app, state),
         }
+        if screens is not None:
+            out["screen"] = app.describe()
+            out["functions"] = screens.describe_functions()
+            for letter, entry in zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", out["outputs"]):
+                entry["slot"] = letter                 # what a layout calls it
         if no_form:
             # A cold DynamicDash: inputs is [] and the browser shows the
             # placeholder, but nothing told an agent to build the form (#446).
@@ -3063,7 +3127,10 @@ _FASTDASH_MCP_INSTRUCTIONS = (
     "image content block after the JSON, so you can see what the user sees.\n"
     "  - set_form(specs) -- DynamicDash only: build the input form at runtime. "
     "Each spec is {name, type, label?, value?, props?}; "
-    "list_component_types() gives the types and their props.\n\n"
+    "list_component_types() gives the types and their props.\n"
+    "  - set_screen(function, signature, layout, ...) -- apps that offer several "
+    "functions only: choose the function, describe its inputs with Python type "
+    "hints and arrange its outputs.\n\n"
     "Values are validated against the contract describe_app() advertises, so you "
     "cannot set something the UI itself could not produce."
 )

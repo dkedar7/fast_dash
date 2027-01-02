@@ -45,8 +45,19 @@ jobs:
         run: sudo rm -f /usr/local/bin/chromedriver
 
       - name: test with tox
+        env:
+          # Browser tests that take pictures of the page put them here.
+          FASTDASH_TEST_PICTURES: ${{ github.workspace }}/test-pictures
         run:
           tox
+
+      - name: keep the pictures
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.python-versions == '3.13'
+        uses: actions/upload-artifact@v4
+        with:
+          name: page-pictures
+          path: test-pictures
+          if-no-files-found: ignore
 
       - name: list files
         run: ls -l .

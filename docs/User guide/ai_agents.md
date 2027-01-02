@@ -217,6 +217,7 @@ or add it to the project's `.mcp.json`:
 | `set_inputs(inputs)` | Fast Dash | Set several inputs at once (`inputs` is a `{id: value}` dict); all or nothing |
 | `invoke(inputs=None)` | Fast Dash | Run the callback (optionally setting inputs first), in one call |
 | `set_form(specs)` | Fast Dash | Generate a form at runtime (`DynamicDash` only) |
+| `set_screen(function, signature, layout, labels, title)` | Fast Dash | Choose the function, its inputs and the layout, from type hints (`DynamicDash(functions=[...])` only) |
 | `get_invocation(index)` | Fast Dash | Fetch a past run's full kwargs + result |
 | `list_component_types(component_type=None)` | Fast Dash | List the legal component types for `set_form` and their common props; name one type to get every prop it accepts |
 | `dash://layout`, `dash://components`, `get_dash_component` | Dash (native) | Read the static component tree (ids + Dash widget types) |
@@ -614,6 +615,105 @@ set_form(specs=[{"name": "rating", "type": "Slider", "props": {"minimum": 0}}])
 # {"ok": False, "error": "invalid spec: Unknown prop(s) ['minimum'] for type
 #  'Slider' on field 'rating' ('minimum': did you mean 'min'?). Allowed: [...]"}
 ```
+
+## Screens an agent builds from type hints
+
+With `set_form` an agent describes widgets for one fixed function. With
+`functions=[...]` it describes the whole screen the way you would write it in
+Python: which function, which inputs, and where the outputs go. You offer
+ordinary typed functions:
+
+```python
+from typing import Annotated, Literal
+import pandas as pd
+import plotly.graph_objects as go
+from fast_dash import DynamicDash
+
+Drink = Literal["Coffee", "Tea", "Cocoa", "Juice", "Water"]
+
+def sales_trend(
+    drink: Drink = "Coffee",
+    days: Annotated[int, range(7, 91)] = 30,
+    weekly_average: bool = False,
+    note: str = "",
+) -> tuple[go.Figure, pd.DataFrame, str]:
+    """Cups sold per day."""
+    ...
+    return chart, by_weekday, summary
+
+def compare_drinks(first: Drink = "Coffee", second: Drink = "Tea") -> tuple[go.Figure, str]:
+    """Two drinks side by side."""
+    ...
+    return chart, verdict
+
+app = DynamicDash(functions=[sales_trend, compare_drinks], title="Cafe sales", mcp_server=True)
+app.run(port=8053)                    # MCP is served at :8053/mcp
+```
+
+The page opens on the first function, with its own hints, so it is useful before
+any agent connects. `describe_app()` adds `functions` (each one's name, docstring
+and signature) and `screen` (what the page shows now). The agent edits a
+signature and sends it back as text:
+
+```python
+set_screen(
+    function="sales_trend",
+    signature="(drink: Literal['Tea', 'Cocoa'], days: Annotated[int, range(7, 31)] = 14, note: str = '')",
+    layout="AAB\nCCC",
+    title="Warm drinks, last two weeks",
+)
+invoke()
+```
+
+| Part | What it does |
+|---|---|
+| `function` | Which offered function the screen runs |
+| `signature` | Its inputs, in order. Each hint becomes a widget, by the same rules as `FastDash`. A name alone keeps your hint; an optional input left out is hidden and your function uses its default |
+| `layout` | Rows of output letters, like `mosaic`: `"AAB\nCCC"` puts A and B side by side and C below. A letter left out hides that output. By default charts, tables and images get a row each and short values share one |
+| `labels`, `title` | `{input or output id: label}`, and the heading |
+
+**Refreshing.** Call `set_screen` again and every open page changes within about
+500 ms. An argument left out keeps that part, so `set_screen(layout="C\nA")` only
+moves the outputs: the results stay on the page. A value already on the page stays
+if the new hint still allows it, unless nobody changed it and the new signature
+gives that input a default. `kept_values` lists the ones that differ from the new
+screen's defaults, and `set_inputs` changes them. What a person types is what
+`describe_app` reports and the next `invoke` runs with. Everyone with the app
+open sees the same screen.
+
+**A hint can be narrowed, never widened.** Your hints stay the contract. An agent
+can offer three of ten options, shorten a range, turn a `str` into a `Literal` or
+a `TextArea`, or hide an optional input. It can't add an option, go past a range,
+drop a required input or turn a password into plain text. A request that tries
+changes nothing and gets the reason:
+
+```python
+set_screen(signature="(drink: Literal['Wine'])")
+# {"ok": False, "error": "input 'drink': ['Wine'] not among the app's own options
+#  ['Coffee', 'Tea', 'Cocoa', 'Juice', 'Water']", "screen": {...}}
+```
+
+Hints an agent can use are `str`, `int`, `float`, `bool`, `date`, `datetime`,
+`Literal[...]`, `Annotated[int, range(...)]`, `Annotated[str, [...]]`,
+`Optional[...]`, `TextArea`, `ColorInput` and `PasswordInput`. An input with any
+other hint, such as an upload, can be shown or hidden as it is. A function that
+takes `**fields` also lets the agent add inputs of its own.
+
+!!! note "The signature is read, never run"
+    Fast Dash parses the text and accepts only the hints above and plain values.
+    There is no `eval`, a call such as `open(...)` is refused, and only the
+    functions in `functions=` can run. Running code that a client sends is not
+    part of this, and nothing here turns it on. Anyone who can reach `/mcp` can
+    change the screen and run your functions, so the advice under
+    [Security & limitations](#security-limitations) applies.
+
+The same call works from Python, with or without `mcp_server=True`:
+`app.set_screen(layout="AB")`. `examples/agent_screens` has a complete app and a
+scripted agent that builds and refreshes it.
+
+Not supported yet: `depends_on` inputs, `Download` and `Chat` outputs, several
+functions on one screen, and a partial result for each `yield` in the browser
+(the page shows the last one).
 
 ## Real-time push (opt-in)
 
