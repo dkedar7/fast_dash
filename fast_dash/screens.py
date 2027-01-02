@@ -41,7 +41,6 @@ import types
 import typing
 from typing import Annotated, Any, Callable, Literal, Optional
 
-import dash
 import dash_mantine_components as dmc
 from dash import ALL, Input, Output, State, dcc, html, no_update
 from dash_iconify import DashIconify
