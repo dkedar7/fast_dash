@@ -1075,7 +1075,7 @@ def _assign_ids_to_inputs(inputs, callback_fn, prefix=""):
     return inputs_with_ids
 
 
-def _make_input_groups(inputs_with_ids, update_live, prefix="", show_submit=True):
+def _make_input_groups(inputs_with_ids, update_live, prefix="", show_submit=True, can_stop=False):
     input_groups = []
 
     for idx, input_ in enumerate(inputs_with_ids):
@@ -1121,16 +1121,37 @@ def _make_input_groups(inputs_with_ids, update_live, prefix="", show_submit=True
         )
 
     if show_submit:
-        button_row = html.Div(
-            [
+        # A `yield`ing callback can be stopped mid-run (#507): Stop sits next to
+        # Run and only one of them is visible at a time, swapped by the run's
+        # `running` bracket. A callback that does not yield cannot be
+        # interrupted, so it gets no Stop button at all.
+        buttons = [
+            dmc.Button(
+                "Run",
+                id=f"{prefix}submit_inputs",
+                n_clicks=0,
+                fullWidth=True,
+                leftSection=DashIconify(icon="tabler:player-play-filled", width=16),
+            ),
+        ]
+        if can_stop:
+            buttons += [
                 dmc.Button(
-                    "Run",
-                    id=f"{prefix}submit_inputs",
+                    "Stop",
+                    id=f"{prefix}stop_inputs",
                     n_clicks=0,
                     fullWidth=True,
-                    leftSection=DashIconify(icon="tabler:player-play-filled", width=16),
+                    color="red",
+                    style={"display": "none"},
+                    leftSection=DashIconify(
+                        icon="tabler:player-stop-filled", width=16
+                    ),
                 ),
-            ],
+                html.Div(id=f"{prefix}stop_ack", style={"display": "none"}),
+            ]
+
+        button_row = html.Div(
+            buttons,
             style={"paddingTop": "8px"}
             if update_live is False
             else {"display": "none"},
@@ -1966,6 +1987,19 @@ def _check_required_inputs(fn, values, comps=None, prefix="", names=None):
         raise MissingInputError(_missing_input_message(labels))
 
 
+def _stopped_notification():
+    """The notice a Run shows when the Stop button ended it (#507)."""
+    return [dict(
+        title="Stopped",
+        id="show-notify",
+        action="show",
+        color="yellow",
+        message="Run stopped. The output above is what it had produced.",
+        icon=DashIconify(icon="tabler:player-stop-filled"),
+        autoClose=6000,
+    )]
+
+
 def _error_notification(exc):
     """The red notification for an exception raised during a Run."""
     if isinstance(exc, MissingInputError):
@@ -2097,8 +2131,11 @@ def _infer_variable_names(func, upper_case=False):
     return _names_from_return(s, upper_case=upper_case)
 
 
-async def _drain_async_result(result, push=None):
-    """Await a coroutine/awaitable and drain any async generator to completion."""
+async def _drain_async_result(result, push=None, stop=None):
+    """Await a coroutine/awaitable and drain any async generator to completion.
+
+    ``stop`` is asked before each next value; see ``_drain_generator``.
+    """
     if inspect.isawaitable(result):
         result = await result
     if inspect.isasyncgen(result):
@@ -2107,6 +2144,8 @@ async def _drain_async_result(result, push=None):
             async for last in result:
                 if push is not None:
                     push(last)
+                if stop is not None and stop():
+                    break
         finally:
             await result.aclose()
         return last
@@ -2181,7 +2220,7 @@ def _run_async_coro(coro_fn, *args, **kwargs):
     return done.result()
 
 
-def _drain_generator(result, push=None):
+def _drain_generator(result, push=None, stop=None):
     """Run an ``async def`` or ``yield``-ing callback to completion.
 
     A coroutine or generator callback returns an un-run object, which used to
@@ -2190,15 +2229,22 @@ def _drain_generator(result, push=None):
     generators instead: every yielded value is handed to ``push`` (the live
     stream on a ``stream=True`` UI Run) and the last one is the Run's result,
     so the UI and an agent end on the same output.
+
+    ``stop`` is asked before each next value. When it says yes the generator is
+    closed at that ``yield``, so its ``finally`` blocks run, and the value it
+    just produced stays the Run's result (#507).
     """
     if inspect.isawaitable(result) or inspect.isasyncgen(result):
-        result = _run_async_coro(_drain_async_result, result, push)
+        result = _run_async_coro(_drain_async_result, result, push, stop)
     if not inspect.isgenerator(result):
         return result
     last = None
     for last in result:
         if push is not None:
             push(last)
+        if stop is not None and stop():
+            result.close()
+            break
     return last
 
 

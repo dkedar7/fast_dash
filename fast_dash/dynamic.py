@@ -224,6 +224,38 @@ def _check_props(props: dict, factory: Any, type_: str, name: str) -> None:
     )
 
 
+def spec_start_value(spec: dict, registry: dict | None = None) -> Any:
+    """The value a spec's widget starts with, for the page and an agent alike.
+
+    A spec's own ``value`` wins, then a ``value`` in its ``props``. Two widget
+    types carry a value of their own: a ``Slider`` with none given starts at
+    its ``min``, as a ``range(...)`` slider does in ``FastDash``, rather than
+    at the exported component's 10, which can lie outside the spec's range
+    (#529); a ``ColorInput`` starts at its built-in colour. Everything else
+    starts empty.
+    """
+    if registry is None:
+        registry = COMPONENT_REGISTRY
+    value = spec.get("value")
+    if value is not None:
+        return value
+    props = spec.get("props")
+    props = props if isinstance(props, dict) else {}
+    if props.get("value") is not None:
+        return props["value"]
+    type_ = spec.get("type")
+    try:
+        factory = registry[type_] if type_ in registry else None
+    except TypeError:                         # an unhashable type name
+        factory = None
+    if factory is None:
+        return None
+    if type_ == "Slider":
+        low = props.get("min")
+        return low if low is not None else getattr(factory, "min", None)
+    return getattr(factory, getattr(factory, "component_property", "value"), None)
+
+
 def _spec_to_component(spec: dict, registry: dict | None = None) -> Any:
     """Instantiate a FastComponent from a single UI spec dict.
 
@@ -261,7 +293,7 @@ def _spec_to_component(spec: dict, registry: dict | None = None) -> Any:
     # setattrs each kwarg, which Dash picks up as a prop override.
     comp = factory(**props) if props else copy.deepcopy(factory)
 
-    initial = spec.get("value")
+    initial = spec_start_value(spec, registry)
     if initial is not None:
         setattr(comp, comp.component_property, initial)
 
@@ -505,7 +537,7 @@ class DynamicDash:
         factory = COMPONENT_REGISTRY[type_]
         props = dict(spec.get("props") or {})
         comp = factory(**props) if props else copy.deepcopy(factory)
-        initial = spec.get("value")
+        initial = spec_start_value(spec)
         if initial is not None:
             setattr(comp, comp.component_property, initial)
         comp.id = "dyn-parent"

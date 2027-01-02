@@ -1,4 +1,6 @@
-# Unreleased
+# Release
+
+## Unreleased
 
 ### Added
 - **Screens an agent builds from type hints** (#530). Offer typed functions with
@@ -8,8 +10,23 @@
   and never run. Open pages change within about 500 ms and keep what a person
   typed, and the agent can read it. `examples/agent_screens` has an app and a
   scripted agent.
+- **A Stop button for a run that `yield`s** (#507). While such a callback runs,
+  Run turns into Stop. Pressing it ends the function at its next `yield`, so
+  its `finally` blocks run, the last partial output stays on the page, and a
+  "Stopped" notice says so. Closing or leaving the tab stops the run the same
+  way, where it used to carry on to the end on the server. Each browser tab
+  stops only its own run. A callback that returns a plain value can't be
+  interrupted and gets no Stop button. Single-function apps only for now, on
+  Flask and FastAPI. Thanks to Vaibhav Lalwani (@vaibhav4046) for the work
+  (#528).
 
-# Release 0.7.54
+### Fixed
+- **A `set_form` slider with no `value` starts at its `min`** (#529), as a
+  `range(...)` slider does in `FastDash`. It used to open at 10 whatever its
+  range, so an untouched Run passed 10, even below the slider's own minimum,
+  while an agent's `invoke` of the same form passed `None`. The page,
+  `describe_app` and `invoke` now agree on the start value. A `ColorInput`
+  with no value had the same disagreement and is fixed the same way.
 
 ## 0.7.54 (2027-01-01)
 
