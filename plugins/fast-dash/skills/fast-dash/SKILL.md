@@ -58,6 +58,7 @@ That is the whole app. Open the URL, type a name, click **Run**.
 | Wrap a custom component | `Fastify(dcc.Slider(...), "value")` | Any Dash component |
 | Drive from an AI agent | `@fastdash(mcp_server=True)` → agent connects to `:8080/mcp` | Human **and** agent use the same app |
 | Agent-built form | `DynamicDash(callback_fn=..., mcp_server=True)` + agent calls `set_form` | Form fields decided at runtime |
+| Agent-built screen | `DynamicDash(functions=[f, g], mcp_server=True)` + agent calls `set_screen` | Function, inputs (from type hints) and layout decided at runtime |
 | Chat assistant | `@fastdash(chat=True)` on a `yield`-ing function, or `chat=True, chat_model=...` on a normal app | Chat UI / assistant beside an app |
 
 Full examples for each: [references/patterns.md](references/patterns.md).

@@ -355,6 +355,12 @@ def _prepare_output(comp: Any, idx: int) -> Any:
 class DynamicDash:
     """A Dash app whose input form is generated at runtime.
 
+    With ``functions=[...]`` the whole screen is: an agent picks one of your
+    functions, describes its inputs with type hints and arranges its outputs,
+    through the ``set_screen`` MCP tool (or ``app.set_screen(...)`` in Python).
+    See :mod:`fast_dash.screens`. The rest of this docstring is about the other
+    mode, one fixed ``callback_fn``.
+
     Two ways to drive the form:
 
     * **Form-driven**: supply ``parent_control`` + ``spec_resolver``. The
@@ -372,7 +378,7 @@ class DynamicDash:
 
     def __init__(
         self,
-        callback_fn: Callable,
+        callback_fn: Callable | None = None,
         initial_specs: list[dict] | None = None,
         parent_control: dict | None = None,
         spec_resolver: Callable[[Any], list[dict]] | None = None,
@@ -384,8 +390,20 @@ class DynamicDash:
         mcp_host: str = "127.0.0.1",
         agent_activity: str | None = "notify",
         mcp_auth=None,
+        functions: list[Callable] | None = None,
         **dash_kwargs,
     ):
+        if functions is not None:
+            fixed = {"callback_fn": callback_fn, "initial_specs": initial_specs,
+                     "parent_control": parent_control, "spec_resolver": spec_resolver,
+                     "output_components": output_components, "placeholder": placeholder}
+            given = [k for k, v in fixed.items() if v is not None]
+            if given:
+                raise ValueError(
+                    f"functions= builds the whole screen from the functions' type hints, "
+                    f"so it can't be combined with {', '.join(given)}.")
+        elif callback_fn is None:
+            raise TypeError("DynamicDash needs callback_fn= or functions=")
         if parent_control is not None and spec_resolver is None:
             raise ValueError(
                 "parent_control was given but spec_resolver is None - "
@@ -419,7 +437,16 @@ class DynamicDash:
                           stacklevel=2)
         self._mcp_thread = None
         self._mcp_state = None
-        if self.mcp_server_enabled:
+        self._screens = None
+        if functions is not None:
+            from fast_dash.mcp import MCPState
+            from fast_dash.screens import Screens
+            # Python code can change the screen too, so this mode keeps its
+            # state (and its page keeps polling) without mcp_server=True.
+            self._mcp_state = MCPState()
+            self._mcp_state.notify_activity = self.agent_activity == "notify"
+            self._screens = Screens(functions, title, self._mcp_state)
+        elif self.mcp_server_enabled:
             from fast_dash.mcp import MCPState
             self._mcp_state = MCPState()
             self._mcp_state.notify_activity = self.agent_activity == "notify"  # #377
@@ -431,13 +458,13 @@ class DynamicDash:
             # The exposure warning lives in run(), keyed off the host we
             # actually bind to -- see mcp.warn_if_exposed (#149).
 
-        sig = inspect.signature(callback_fn)
+        parameters = {} if callback_fn is None else inspect.signature(callback_fn).parameters
         self._has_var_kw = any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()
         )
         self._callback_param_names = {
             name
-            for name, p in sig.parameters.items()
+            for name, p in parameters.items()
             if p.kind
             not in (inspect.Parameter.VAR_KEYWORD, inspect.Parameter.VAR_POSITIONAL)
         }
@@ -468,8 +495,14 @@ class DynamicDash:
         self.app.title = title
         # The WSGI/ASGI app object to hand gunicorn or uvicorn, as on FastDash.
         self.server = self.app.server
-        self.app.layout = self._build_layout()
-        self._register_callbacks()
+        if self._screens is not None:
+            self.app.layout = self._screens.page
+            self._screens.register(self.app)
+            # Upload boxes name the file they hold, in this mode too (#464).
+            self._register_upload_label()
+        else:
+            self.app.layout = self._build_layout()
+            self._register_callbacks()
 
         # Mount /mcp at construction (not in run()) so `app.server` carries the
         # route when a production server serves it without calling run() --
@@ -478,6 +511,18 @@ class DynamicDash:
             from fast_dash.mcp import enable_mcp
 
             enable_mcp(self)
+
+    def set_screen(self, function=None, signature=None, layout=None, labels=None,
+                   title=None) -> dict:
+        """Change what an app with ``functions=`` shows, in every open tab.
+
+        The same call an agent makes over MCP, with the same checks and the same
+        reply: ``{"ok": True, ...}``, or ``{"ok": False, "error": ...}`` with
+        the screen left as it was. Leave an argument out to keep that part.
+        """
+        if self._screens is None:
+            raise RuntimeError("set_screen() needs DynamicDash(functions=[...])")
+        return self._screens.set_screen(function, signature, layout, labels, title)
 
     def _build_parent_control(self):
         if self.parent_control is None:
@@ -599,20 +644,22 @@ class DynamicDash:
         if parent_name and parent_value is not None:
             self._mcp_state.inputs[parent_name] = parent_value
 
-    def _register_callbacks(self):
-        app = self.app
-
+    def _register_upload_label(self):
         # Label an Upload field with the file it holds (#464). Only Upload
         # fields carry prop "contents" in the form's id pool.
         from fast_dash.utils import _UPLOAD_LABEL_JS
 
         upload_id = {"role": "dyn-input", "name": dash.MATCH, "prop": "contents"}
-        app.clientside_callback(
+        self.app.clientside_callback(
             _UPLOAD_LABEL_JS,
             Output(upload_id, "children"),
             Input(upload_id, "filename"),
             State(upload_id, "contents"),
         )
+
+    def _register_callbacks(self):
+        app = self.app
+        self._register_upload_label()
 
         # ----- (i) parent control → form (form-driven) -----------------------
         if self.parent_control is not None and self.spec_resolver is not None:

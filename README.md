@@ -383,6 +383,21 @@ app = DynamicDash(
 app.run(port=8052)                    # MCP is served at :8052/mcp
 ```
 
+**Screens from type hints.** Offer a few typed functions instead, and an agent builds the whole page: it picks a function, narrows its inputs and arranges its outputs by sending a signature as text. The text is read, never run.
+
+```python
+app = DynamicDash(functions=[sales_trend, compare_drinks], mcp_server=True)
+
+# From the agent's side:
+set_screen(
+    function="sales_trend",
+    signature="(drink: Literal['Tea', 'Cocoa'], days: Annotated[int, range(7, 31)] = 14)",
+    layout="AAB\nCCC",
+)
+```
+
+Call it again and the open page changes, keeping what a person typed. See [`examples/agent_screens`](examples/agent_screens) and the [guide](https://docs.fastdash.app/User%20guide/ai_agents/#screens-an-agent-builds-from-type-hints).
+
 **Real-time push (opt-in).** On the default Flask backend, agent mutations reach the browser via a ~500 ms polling drain. Install `fast-dash[fastapi]` and pass `backend="fastapi"` to switch to Dash's ASGI backend, where updates stream over a WebSocket via `set_props` (sub-100 ms, no polling):
 
 ```python
