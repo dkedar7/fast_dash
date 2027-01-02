@@ -123,18 +123,19 @@ def test_the_beacon_follows_a_url_prefix():
 
 def test_the_beacon_works_on_fastapi():
     pytest.importorskip("fastapi")
-    testclient = pytest.importorskip("starlette.testclient")
     try:
         app = FastDash(_job, backend="fastapi")
     except Exception as exc:                  # an older Dash without ASGI
         pytest.skip(f"no ASGI backend here: {exc}")
     flag = app._begin_stoppable_run("tab-a")
 
-    try:
-        client = testclient.TestClient(app.app.server)
-    except Exception as exc:                  # TestClient needs httpx
-        pytest.skip(f"no test client here: {exc}")
-    response = client.post("/_fast_dash/stop/tab-a")
+    # The route sits ahead of Dash's catch-all page route, which would
+    # otherwise answer the POST with 405. Called directly, so the test needs
+    # no HTTP client.
+    route = app.app.server.router.routes[0]
+    assert route.path == "/_fast_dash/stop/{page}"
+    assert "POST" in route.methods
+    response = route.endpoint("tab-a")
 
     assert response.status_code == 204
     assert flag.is_set()
