@@ -1680,7 +1680,9 @@ def _describe_dynamic_inputs(fd, snapshot, specs, state=None):
         if not name or spec.get("type") in _DISPLAY_ONLY:
             continue            # a Markdown block feeds nothing to the callback (#220)
         props = spec.get("props") or {}
-        default = spec.get("value", props.get("value"))
+        # The same start value the page shows, so an untouched form runs with
+        # the same arguments from the browser and from an agent (#529).
+        default = _spec_start_value(spec)
         cur = snapshot.get(name, default)
         entry = {
             "id": name,
@@ -1704,6 +1706,13 @@ def _describe_dynamic_inputs(fd, snapshot, specs, state=None):
 
 
 _DISPLAY_ONLY = {"Markdown"}
+
+
+def _spec_start_value(spec):
+    """A DynamicDash spec's start value; see ``dynamic.spec_start_value``."""
+    from .dynamic import spec_start_value
+
+    return spec_start_value(spec)
 
 _NO_FORM = ("this DynamicDash app has no form yet: call set_form() to build one, "
             "then set its inputs")
@@ -1741,8 +1750,7 @@ def _dynamic_kwargs(fd, snapshot, state):
         name = spec.get("name")
         if not name or spec.get("type") in _DISPLAY_ONLY:
             continue
-        props = spec.get("props") or {}
-        kwargs[name] = snapshot.get(name, spec.get("value", props.get("value")))
+        kwargs[name] = snapshot.get(name, _spec_start_value(spec))
     if not getattr(fd, "_has_var_kw", True):
         names = getattr(fd, "_callback_param_names", None)
         if names is not None:
