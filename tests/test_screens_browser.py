@@ -6,6 +6,7 @@ import importlib.util
 import os
 from pathlib import Path
 
+from selenium.common.exceptions import NoSuchElementException, StaleElementReferenceException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -23,14 +24,16 @@ def _load(name):
 
 
 def _field(name, prop="value"):
-    return (By.ID, '{"name":"%s","prop":"%s","role":"dyn-input"}' % (name, prop))
+    return (By.CSS_SELECTOR, """[id='{"name":"%s","prop":"%s","role":"dyn-input"}']""" % (name, prop))
 
 
 def test_an_agent_builds_and_refreshes_an_open_page(dash_duo):
     example, script = _load("app"), _load("agent")
     driver = dash_duo.driver
     driver.set_window_size(1280, 900)
-    wait = WebDriverWait(driver, 20)
+    # The page redraws under us, so an element can go away between two looks.
+    wait = WebDriverWait(driver, 20, ignored_exceptions=(
+        NoSuchElementException, StaleElementReferenceException))
 
     def text(css):
         return driver.find_element(By.CSS_SELECTOR, css).text
@@ -76,7 +79,8 @@ def test_an_agent_builds_and_refreshes_an_open_page(dash_duo):
         # The results stayed on the page: it is the very same chart, moved.
         assert driver.find_element(By.CSS_SELECTOR, "#dyn-outputs .js-plotly-plot") == chart
         assert "cups of tea in 14 days" in text("#dyn-outputs")
-        table = driver.find_element(By.ID, '{"role":"dyn-slot","slot":"B"}')
+        table = driver.find_element(
+            By.CSS_SELECTOR, """[id='{"role":"dyn-slot","slot":"B"}']""")
         assert not table.is_displayed()
 
         # 4. The person presses Run, and their note is used.
